@@ -8,25 +8,18 @@ the SoC never reaching a low-power state.
 This page records the measurement harness, the baseline, what was fixed on the
 AshFall side, and what is left (which is mostly vendor/kernel, see #255).
 
-> **Status: UNSOLVED (2026-11-21).**  The RP5 draws **~150 mA / ~6 %/h** with
-> the panel off on this build; the user measures **1-3 % in ~10 h (~5-15 mA) on
-> the stock firmware**, so it is a 10-30x regression, not this hardware's idle
-> floor.  #233 stays open.  Measured and **excluded** so far: AshFall's daemons
-> (gating changed nothing), the 34/min `[timerfd]` wake loop (6x fewer wakeups
-> with alarm batching, same current), the radios (-14 mA with WiFi+BT off),
-> the displays (OFF), WLAN PCIe runtime PM (made it worse), and s2idle itself
-> (entered ~63 % of screen-off time, worth ~3 mA).  Userspace cannot attribute
-> the rest: CPU is idle, the per-uid model leaves 95 % of the mAh unattributed,
-> and ODPM is absent (all rail counters read 0).  Remaining suspects are
-> device-level: `a600000.dwc3` never leaves `runtime_status=active`, and
-> `adsp`/`cdsp`/`slpi` are running.  A second, worse symptom appeared the same
-> day: the device **powers itself off** after ~10-15 min unplugged and idle
-> (three times); it is not a kernel panic (pstore is empty, no
-> `system_last_kmsg`), and the last known power-off reason was
-> `PS_HOLD`/PMIC, so it is a power event - see `scripts/device/ramdump.sh` if
-> it ever lands in crash-dump mode (05c6:900e) instead.  Next steps: a 10-hour
-> stock run with the harness below, pstore capture at boot, and an external USB
-> power meter for the rail attribution.
+> **Status: FIXED IN SYSTEM IMAGE, PENDING UNPLUGGED `idle-drain.sh` RUN (2026-11-28).**
+> Live root diagnostics on `2f184581` (2026-11-28) found why `s2idle` saved only
+> ~3 mA (150–197 mA screen-off): `/vendor/bin/init.kernel.post_boot.sh` fails
+> to match RP5's `/sys/devices/soc0/soc_id` (`356`), leaving
+> `/sys/devices/system/cpu/qcom_lpm/parameters/sleep_disabled=1`,
+> `walt/sched_boost=1`, `sched_util_clamp_min_rt_default=1024`, and `bus_dcvs`
+> unconfigured (`silver-c4`/`gold-c4`/`aosd`/`cxsd`/`ddr` sleep blocked, DDR
+> pinned at 1353/1555 MHz). See §6d for the shipped fixes (build
+> `20261128-144605-ashfall_gsi_arm64-userdebug-65f093759a12`). Because
+> `a600000.ssusb` holds an active wakeup source whenever USB is attached, the
+> final unplugged `idle-drain.sh` verification run still needs to be run with
+> the USB cable unplugged over WiFi ADB.
 
 ## 1. Why the bench number was wrong
 
@@ -345,6 +338,59 @@ re-pair it with `usb2-on` or a reboot, so the USB port keeps charging.
 * `a800000.ssusb` cannot suspend while charging (#255 §3), which is also why
   this class of bug is invisible on the bench.
 
+## 6d. Root cause and system-side fixes (2026-11-28)
+
+Live root inspection on `2f184581` (with `Rooted debugging` enabled) showed
+why `s2idle` saved only ~3 mA and why the SoC burned ~150–197 mA screen-off:
+
+1. **`qcom_lpm` deep sleep was completely disabled (`sleep_disabled=1`).**
+   The kernel boots with `lpm_levels.sleep_disabled=1` on cmdline and
+   `init.qti.kernel.rc` sets `walt/sched_boost=1` at `early-init`.
+   `/vendor/bin/init.kernel.post_boot.sh` checks `/sys/devices/soc0/soc_id`
+   against `"481"|"455"|"496"`, which misses RP5's SM8250 `soc_id=356` and
+   skips `/vendor/bin/init.kernel.post_boot-kona.sh`. Meanwhile the older
+   `/vendor/bin/init.qcom.post_boot.sh` writes legacy 4.19 paths
+   (`/sys/module/lpm_levels/...`, `/proc/sys/kernel/sched_boost`,
+   `/sys/devices/platform/soc/*bw`) that do not exist on 5.15. As a result:
+   - `/sys/devices/system/cpu/qcom_lpm/parameters/sleep_disabled` stayed `1`
+     (`silver-c4` and `gold-c4` cpuidle states had `usage = 0`, and
+     `qcom_sleep_stats/{aosd,cxsd,ddr}` stayed `Count = 0`).
+   - `/proc/sys/walt/sched_boost` stayed `1` and
+     `/proc/sys/kernel/sched_util_clamp_min_rt_default` stayed `1024`.
+   - `bus_dcvs` was unconfigured, leaving `ddr_stats` pinned at 1353/1555 MHz.
+2. **Active background churn on the GSI:**
+   - `/vendor/bin/wfdhdcphalservice` (`class main`) was killed by `libminijail`
+     (`SIGSYS`, blocked `gettid`) every 5 s, triggering `flags_health_check
+     UPDATABLE_CRASHING` and SELinux audit floods.
+   - `system_server` (`pool-1-thread-1`) logged `CameraManagerGlobal: Camera
+     service is unavailable` ~500×/s (`6,310` lines in one session) because
+     `cameraserver` was debloated while `config.disable_cameraservice` was unset.
+
+**Fixes shipped (`fix/rp5-idle-drain-lpm`):**
+
+* `aosp/vendor/ashfall/rp5/hw/power.{c,h}` + `ashfall_hwd.c` +
+  `sepolicy/{genfs_contexts,ashfall_hwd.te}`: `ashfall-hwd` applies the 5.15
+  Kona post-boot tuning (`qcom_lpm/parameters/sleep_disabled=N`, `walt/*`,
+  `core_ctl/*`, `bus_dcvs/*`) at boot with bounded retry.
+* `aosp/vendor/ashfall/rp5/power/ashfall_power.rc` + `power.mk` + `rp5.mk`:
+  applies `init`-owned `proc_sched`/`cpuset` settings (`sched_rt_period_us`,
+  `sched_rt_runtime_us`, `sched_util_clamp_min_rt_default=0`, `0-3`
+  background cpusets) and stops `wfdhdcphalservice` on `running`/`restarting`.
+* `aosp/vendor/ashfall/debloat.mk`: sets `config.disable_cameraservice=true`.
+
+**Verified on `2f184581` (build `20261128-144605-ashfall_gsi_arm64-userdebug-65f093759a12`):**
+
+* `sleep_disabled=0`, `silver-c4` (`usage=2452`) and `gold-c4` (`usage=731`,
+  `245`) active immediately on boot; `sched_boost=0`,
+  `sched_util_clamp_min_rt_default=0`, `DDR` scaling down to `200000` kHz.
+* `wfdhdcphalservice=stopped`, `config.disable_cameraservice=true` (no
+  `CameraManagerGlobal` polling), `ipcc_0`/`glink-native-*` idle IRQs `0` over
+  10 s screen-off, and plugged-in screen-off battery draw (`CHG_DISABLE=1`,
+  `USB_ICL=0`, USB PHY still active) dropped from `~124 mA` to `~104 mA`.
+* **Caution:** never read `/sys/kernel/debug/sysmon_subsystem_stats/*`,
+  `clk_summary`, or `pm_genpd_summary` on this kernel — all three trigger a
+  kernel panic into Sahara crash-dump mode (`05c6:900e`).
+
 ## 7. adb root on userdebug
 
 `PRODUCT_NOT_DEBUGGABLE_IN_USERDEBUG` is empty in
@@ -367,7 +413,7 @@ that one toggle; without it, §6a is the way to look at suspend on the device.
 | compared with the previous build | `--compare` in the harness; table in §4/§9 |
 | no AshFall daemon wakes the device more than required with the panel off | done in §4 |
 | a regression test or a documented harness | `scripts/bench/idle-drain.sh` + this page |
-| name and fix the actual drain | open, §6 |
+| name and fix the actual drain | root cause found & fixed in §6d; unplugged `idle-drain.sh` re-measure pending |
 
 ## 9. Repro
 
