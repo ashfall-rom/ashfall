@@ -1,0 +1,43 @@
+# Copyright (C) 2026 The AshFall Project
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# AshFall RP5 power and deep-idle fixes (issue #233).
+
+# Stock /vendor/bin/wfdhdcphalservice is killed by libminijail (SIGSYS, blocked
+# gettid under the GSI's bionic) and init respawns it every 5 s forever,
+# triggering flags_health_check UPDATABLE_CRASHING and SELinux audit floods.
+# Stop it whenever class main starts or tries to restart it.
+on property:init.svc.wfdhdcphalservice=running
+    stop wfdhdcphalservice
+
+on property:init.svc.wfdhdcphalservice=restarting
+    stop wfdhdcphalservice
+
+# Stock /vendor/bin/init.kernel.post_boot.sh matches soc_id 481/455/496 and
+# misses RP5's SM8250 soc_id 356, so init.kernel.post_boot-kona.sh never runs.
+# Apply the init-owned scheduler and cpuset portions here (qcom_lpm, walt,
+# core_ctl and bus_dcvs are applied by ashfall-hwd).
+on boot
+    write /proc/sys/kernel/sched_rt_period_us 1350000
+    write /proc/sys/kernel/sched_rt_runtime_us 1250000
+    write /proc/sys/kernel/sched_util_clamp_min_rt_default 0
+    write /dev/cpuset/background/cpus 0-3
+    write /dev/cpuset/system-background/cpus 0-3
+
+on property:sys.boot_completed=1
+    write /proc/sys/kernel/sched_rt_period_us 1350000
+    write /proc/sys/kernel/sched_rt_runtime_us 1250000
+    write /proc/sys/kernel/sched_util_clamp_min_rt_default 0
+    write /dev/cpuset/background/cpus 0-3
+    write /dev/cpuset/system-background/cpus 0-3

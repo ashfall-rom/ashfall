@@ -59,5 +59,16 @@ genfscon sysfs /devices/system/cpu/cpu5/cpufreq u:object_r:ashfall_cpu_sysfs:s0
 genfscon sysfs /devices/system/cpu/cpu6/cpufreq u:object_r:ashfall_cpu_sysfs:s0
 genfscon sysfs /devices/system/cpu/cpu7/cpufreq u:object_r:ashfall_cpu_sysfs:s0
 
+# Kona SM8250 (soc_id 356) power/idle tuning (issue #233).
+# Stock init.kernel.post_boot.sh skips init.kernel.post_boot-kona.sh on
+# soc_id 356, leaving qcom_lpm sleep_disabled=1, sched_boost=1, core_ctl and
+# bus_dcvs unconfigured.
+genfscon sysfs /devices/system/cpu/cpu0/core_ctl u:object_r:ashfall_cpu_sysfs:s0
+genfscon sysfs /devices/system/cpu/cpu4/core_ctl u:object_r:ashfall_cpu_sysfs:s0
+genfscon sysfs /devices/system/cpu/cpu7/core_ctl u:object_r:ashfall_cpu_sysfs:s0
+genfscon sysfs /devices/system/cpu/qcom_lpm      u:object_r:ashfall_lpm_sysfs:s0
+genfscon sysfs /devices/system/cpu/bus_dcvs      u:object_r:ashfall_dcvs_sysfs:s0
+genfscon proc  /sys/walt                         u:object_r:ashfall_walt_proc:s0
+
 # Memory (phase 6, #141): no entry.  The swapfile lives on /data
 # (file_contexts), and zram was removed in wave 3 (issue #156 item 7).

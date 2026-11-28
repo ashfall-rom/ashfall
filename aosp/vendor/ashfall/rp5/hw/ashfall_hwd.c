@@ -18,6 +18,7 @@
 #include "led.h"
 #include "mem.h"
 #include "plat.h"
+#include "power.h"
 #include "thermal.h"
 #include "throttle.h"
 
@@ -112,6 +113,8 @@ _Static_assert(HWD_VALUE_WATCH_MAX >= FAN_CURVE_MAX_LEN + 1,
 #define MEM_RETRY_MS 5000
 /* Bounded retries (60 s) for a memory request that is not in effect yet. */
 #define MEM_RETRY_BUDGET 12
+#define POWER_RETRY_MS 5000
+#define POWER_RETRY_BUDGET 12
 
 static volatile sig_atomic_t g_running = 1;
 
@@ -792,6 +795,7 @@ int main(void)
     gpu_state gpu;
     cpu_state cpu;
     mem_state mem;
+    kona_power_state kona_power;
     struct cpu_settings cpu_settings;
     struct mem_settings mem_settings;
     struct status_cache status;
@@ -807,7 +811,9 @@ int main(void)
     int64_t next_gpu_ms = 0;
     int64_t next_cpu_ms = 0;
     int64_t next_mem_ms = 0;
+    int64_t next_power_ms = 0;
     int mem_retry_left = MEM_RETRY_BUDGET;
+    int power_retry_left = POWER_RETRY_BUDGET;
     char wakeup_token[HWD_VALUE_WATCH_MAX] = "";
     char trace_token[HWD_VALUE_WATCH_MAX] = "";
     char powertest_token[HWD_VALUE_WATCH_MAX] = "";
@@ -862,6 +868,7 @@ int main(void)
     cpu_state_init(&cpu);
     cpu_load_init(&cpu_load);
     mem_state_init(&mem);
+    kona_power_init(&kona_power);
     cpu_settings_default(&cpu_settings);
     mem_settings_default(&mem_settings);
     for (size_t i = 0; i < sizeof(cpu_status_cache) / sizeof(cpu_status_cache[0]); i++)
@@ -946,6 +953,10 @@ int main(void)
     next_mem_ms = mem_needs_retry(&mem_settings, &mem) && mem_retry_left > 0
                       ? now + MEM_RETRY_MS
                       : 0;
+    kona_power_apply(&kona_power);
+    next_power_ms = kona_power_needs_retry(&kona_power) && power_retry_left > 0
+                        ? now + POWER_RETRY_MS
+                        : 0;
 
     while (g_running) {
         bool changed = false;
@@ -1159,6 +1170,15 @@ int main(void)
                                          ? MEM_RETRY_MS
                                          : 0);
             }
+            if (kona_power_needs_retry(&kona_power) &&
+                now >= next_power_ms && power_retry_left > 0) {
+                power_retry_left--;
+                kona_power_apply(&kona_power);
+                next_power_ms = (kona_power_needs_retry(&kona_power) &&
+                                 power_retry_left > 0)
+                                    ? now + POWER_RETRY_MS
+                                    : 0;
+            }
         }
 
         /* A settings, curve-preview or screen change must re-evaluate the
@@ -1268,6 +1288,8 @@ int main(void)
             deadline = next_cpu_ms;
         if (next_mem_ms > 0 && next_mem_ms < deadline)
             deadline = next_mem_ms;
+        if (next_power_ms > 0 && next_power_ms < deadline)
+            deadline = next_power_ms;
         if (next_led_ms > 0 && next_led_ms < deadline)
             deadline = next_led_ms;
         screen_ms = led_screen_next_ms(&screen);

@@ -93,3 +93,10 @@ PRODUCT_PACKAGES_BLACKLIST := $(ASHFALL_DEBLOAT_PACKAGES)
 #
 # The Updater's init rc is removed at its source by
 # patches/vendor/lineage/0001-drop-updater-rc.patch.
+
+# Because cameraserver is debloated above while the stock vendor still
+# advertises camera HAL/features, SystemServer would otherwise start
+# CameraServiceProxy and CameraManagerGlobal would poll ServiceManager for
+# "media.camera" continuously (~500x/s in system_server, issue #233).
+PRODUCT_SYSTEM_PROPERTIES += \
+    config.disable_cameraservice=true
