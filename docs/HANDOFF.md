@@ -72,22 +72,21 @@ the complete state of the project as left by the first orchestrator session.
 
 ## 3. Infrastructure
 - **Orchestrator VM** (this machine): repo at `/root/.t3/projects/ashfall`, worktrees in
-  `/root/.t3/worktrees/ashfall/`, gh authed as Epickitrolaz.
-- **Build host** = user's PC `epickitrolaz@100.66.37.14` (Tailscale), Fedora Silverblue 45
-  (immutable: never install on host, use containers), Ryzen 7 7800X3D 16 threads, 62 GB RAM
-  + 32 GB zram, ~600 GB free. Tailscale exit node active with `--exit-node-allow-lan-access=true`
-  (set by us; needed so the PC reaches the LAN, e.g. wireless adb at 192.168.0.x).
-  Host has udev rule `/etc/udev/rules.d/51-ashfall-qcom.rules` (05c6:9008|900e MODE 0666)
-  installed by us with the user's sudo password (sudo needs password; use `request_secret`).
+  `/root/.t3/worktrees/ashfall/`.
+- **Build host**: configured via `$BUILD_HOST` and `$REMOTE_ROOT` in
+  `config/ashfall.conf` / `config/ashfall.local.conf` (see `docs/build-host.md`).
+  Everything runs inside Ubuntu 24.04 containers; nothing is installed on the host OS.
+  Host udev rule `/etc/udev/rules.d/51-ashfall-qcom.rules` (05c6:9008|900e MODE 0666)
+  allows non-root container access for EDL/crash-dump mode.
 - Containers (distrobox/podman, Ubuntu 24.04): `ashfall-build` (AOSP build env, tmux,
   repo), `ashfall-fw` (firmware analysis), `ashfall-dev` (adb/fastboot, USB; no tmux),
   `ashfall-edl` (bkerler/edl in /opt/edlenv, patched to not reset after memorydump).
   Use `distrobox enter` (as user) for USB, not `podman exec` (root can't see re-enumerated USB).
   Kill hung fastboot with `pkill -x fastboot` (NOT `pkill -f ...`: kills own ssh shell).
-- Remote layout (`config/ashfall.conf`): `/var/home/epickitrolaz/ashfall/{src/lineage (synced
-  lineage-24.0 tree, 160 GB, 1239 projects), ccache (80G), ws, artifacts, logs, firmware,
+- Remote layout (`config/ashfall.conf`): `$REMOTE_ROOT/{src/lineage (synced
+  lineage-24.0 tree, ~160 GB, 1239 projects), ccache (80G), ws, artifacts, logs, firmware,
   jobs, crash}`; tree lock `.tree.lock`. `BUILD_JOBS=12`.
-- Stock .31 firmware extracted at `/var/home/epickitrolaz/ashfall/firmware/img/`
+- Stock .31 firmware extracted at `$REMOTE_ROOT/firmware/img/`
   (lun4_*_a.bin, lun0_super.bin, lun0_vbmeta_system_a.bin, super/ unpacked, vendordump,
   vendor_ramdisk). Only slot-A images extracted. Source: TheGammaSqueeze
   `Android13_RP5_V1.0.0.31_20241026_190102_user` (pre-release).

@@ -1,0 +1,3 @@
+# Marker file installed ONLY by ASH_BUILD_PROFILE=debug builds.
+# When present on a build with ALLOW_PERMISSIVE_SELINUX=1 (userdebug/eng),
+# second-stage init sets SELinux permissive at boot.

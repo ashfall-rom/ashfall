@@ -13,7 +13,7 @@ tree lands here.
 | | |
 |---|---|
 | taken | 2026-11-12 21:39:44 UTC |
-| host | build host (`epickitrolaz@100.66.37.14`), container `ashfall-dev` |
+| host | build host (`$BUILD_HOST`), container `ashfall-dev` |
 | mode | `fastboot` (bootloader, `is-userspace` unknown) |
 | adb | no device (Android was not running) |
 | tools | adb 1.0.41 / fastboot 34.0.4-debian |

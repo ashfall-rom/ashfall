@@ -29,7 +29,7 @@ change**, and nothing else here replaces or patches a kernel module.
 | devfreq cap node | `/sys/class/kgsl/kgsl-3d0/devfreq/max_freq` (0660 root:root) — the daemon opens the **resolved** path, see §4.2 |
 | frequency list | `/sys/class/kgsl/kgsl-3d0/gpu_available_frequencies` (0444) — resolved path, §4.2 |
 | live clock | `/sys/class/kgsl/kgsl-3d0/gpuclk` (0444) |
-| vendor_boot | `/var/home/epickitrolaz/ashfall/firmware/img/lun4_vendor_boot_a.bin` |
+| vendor_boot | `$REMOTE_FIRMWARE/img/lun4_vendor_boot_a.bin` |
 
 Stock image hashes (build `20261114-led109-bf3c952`, firmware `lun4_vendor_boot_a.bin`):
 
@@ -431,7 +431,7 @@ scripts/device/flash-vendor-boot.sh --release --yes
 # a just-built or host-side image (host path or local path; a local file is
 # uploaded first)
 scripts/device/flash-vendor-boot.sh out/gpu/vendor-boot-oc-c6e49741/vendor_boot.img --dry-run
-scripts/device/flash-vendor-boot.sh /var/home/epickitrolaz/ashfall/artifacts/gpu/<id>/vendor_boot.img --yes
+scripts/device/flash-vendor-boot.sh "$REMOTE_ARTIFACTS/gpu/<id>/vendor_boot.img" --yes
 
 # roll back to an older published artifact
 scripts/device/flash-vendor-boot.sh --release vb-oc8-20261114 --yes

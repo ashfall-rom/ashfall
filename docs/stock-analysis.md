@@ -27,10 +27,10 @@ scripts/firmware/extract.sh    # images, super unpack (lpunpack.py), ramdisk, vb
 scripts/firmware/inspect.sh    # docs/stock/: props, VINTF, fstab, kernel, FCM report
 ```
 
-Everything runs on `epickitrolaz@100.66.37.14` inside the `ashfall-fw` distrobox
+Everything runs on `$BUILD_HOST` inside the `ashfall-fw` distrobox
 container (Ubuntu 24.04, `p7zip`, `lz4`, `cpio`, `debugfs`, `erofs-utils`,
-`device-tree-compiler`). Nothing is installed on the immutable Fedora host and
-no other worker's container is touched. No binary image is committed.
+`device-tree-compiler`). Nothing is installed on the host OS and
+no other container is touched. No binary image is committed.
 
 Firmware: `STOCK_FW_URL`, release `Android13_RP5_V1.0.0.31_20241026_190102_user`
 (GammaSqueeze dump). Archive verified with `7z t` (15,742,679,582 bytes

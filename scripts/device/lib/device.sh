@@ -337,7 +337,7 @@ dev_adb() {
 #   DEV_FB_BATCH_TIMEOUT=3600               # hard limit for one batch, seconds
 #   DEV_FB_STALL_SECONDS=420                # no log growth -> wedged ABL;
 #                                           # > the 351 s `erase userdata`
-DEV_JOBS_DIR=${DEV_JOBS_DIR:-${REMOTE_ROOT:-/var/home/epickitrolaz/ashfall}/device/jobs}
+DEV_JOBS_DIR=${DEV_JOBS_DIR:-${REMOTE_ROOT:-$HOME/ashfall}/device/jobs}
 DEV_FB_BATCH_TIMEOUT=${DEV_FB_BATCH_TIMEOUT:-3600}
 DEV_FB_STALL_SECONDS=${DEV_FB_STALL_SECONDS:-420}
 

@@ -35,6 +35,33 @@ $(call inherit-product, vendor/lineage/build/target/product/lineage_gsi_arm64.mk
 include vendor/ashfall/ashfall_common.mk
 include vendor/ashfall/debloat.mk
 
+# --- build profile (debug | release | standard) -----------------------------
+# `scripts/build.sh --profile debug|release` exports ASH_BUILD_PROFILE.
+# - debug:   public test-keys, SELinux permissive everywhere, adb root +
+#            unauthenticated debugging on by default (used with userdebug).
+# - release: private release-keys (vendor/lineage-priv/keys/keys.mk), SELinux
+#            enforcing, root off, debugging off (used with user).
+# - unset:   standard userdebug build (enforcing, adb root toggleable).
+ASHFALL_BUILD_PROFILE := $(strip $(ASH_BUILD_PROFILE))
+PRODUCT_PRODUCT_PROPERTIES += \
+    ro.ashfall.build.profile=$(if $(ASHFALL_BUILD_PROFILE),$(ASHFALL_BUILD_PROFILE),standard)
+
+ifeq ($(ASHFALL_BUILD_PROFILE),debug)
+# Override any vendor/lineage-priv/keys/keys.mk so debug builds stay test-keys
+# and require no private key material.
+PRODUCT_DEFAULT_DEV_CERTIFICATE := build/make/target/product/security/testkey
+
+# Allow init (under ALLOW_PERMISSIVE_SELINUX=1) to boot SELinux permissive.
+PRODUCT_COPY_FILES += \
+    vendor/ashfall/debug/ashfall_permissive:$(TARGET_COPY_OUT_SYSTEM)/etc/selinux/ashfall_permissive
+
+# Override /system/build.prop defaults (product props load after system props):
+# adbd starts as root immediately with no RSA authorization prompt.
+PRODUCT_PRODUCT_PROPERTIES += \
+    ro.secure=0 \
+    ro.adb.secure=0
+endif
+
 # LineageOS' build system derives LINEAGE_BUILD from a "lineage_" product-name
 # prefix (vendor/lineage/build/envsetup.sh:check_product) and gates
 # vendor/lineage/config/BoardConfigLineage.mk on it (build/make/core/config.mk).
