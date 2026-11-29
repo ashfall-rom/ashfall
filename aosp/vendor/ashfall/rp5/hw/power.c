@@ -32,7 +32,33 @@ static bool apply_lpm(void)
         return false;
     if (sysfs_write_str(POWER_LPM_SLEEP_DISABLED, "N") != 0)
         return false;
-    ah_logf(AH_LOG_INFO, "power: qcom_lpm sleep_disabled=N (silver-c4/gold-c4/aosd/cxsd/ddr enabled)");
+    /* cluster-pd/D0 (cluster-e3, 0x4100c344) returns PSCI_RET_DENIED (-1)
+     * in runtime and s2idle on RP5's ABL/TZ; disabling it avoids ~20-45 mA
+     * of wasted retry/wake churn in idle and s2idle (issue #233). */
+    if (sysfs_exists(POWER_LPM_CLUSTER_D0_DISABLE) &&
+        sysfs_write_str(POWER_LPM_CLUSTER_D0_DISABLE, "1") != 0)
+        return false;
+    ah_logf(AH_LOG_INFO, "power: qcom_lpm sleep_disabled=N, cluster-pd/D0=disabled");
+    return true;
+}
+
+static bool apply_usb_ssusb_sec(void)
+{
+    if (!sysfs_exists(POWER_SSUSB_SEC_MODE))
+        return false;
+    if (sysfs_write_str(POWER_SSUSB_SEC_MODE, "none") != 0)
+        return false;
+    ah_logf(AH_LOG_INFO, "power: a800000.ssusb mode=none");
+    return true;
+}
+
+static bool apply_ufs_spm(void)
+{
+    if (!sysfs_exists(POWER_UFSHC_SPM_LVL))
+        return false;
+    if (sysfs_write_str(POWER_UFSHC_SPM_LVL, "5") != 0)
+        return false;
+    ah_logf(AH_LOG_INFO, "power: 1d84000.ufshc spm_lvl=5 (POWERDOWN+LINK_OFF)");
     return true;
 }
 
@@ -163,6 +189,10 @@ void kona_power_apply(kona_power_state *state)
         state->core_ctl_applied = apply_core_ctl();
     if (!state->dcvs_applied)
         state->dcvs_applied = apply_bus_dcvs();
+    if (!state->usb_ssusb_applied)
+        state->usb_ssusb_applied = apply_usb_ssusb_sec();
+    if (!state->ufs_spm_applied)
+        state->ufs_spm_applied = apply_ufs_spm();
 }
 
 bool kona_power_needs_retry(const kona_power_state *state)
@@ -170,5 +200,6 @@ bool kona_power_needs_retry(const kona_power_state *state)
     if (!state)
         return false;
     return !state->lpm_applied || !state->walt_applied ||
-           !state->core_ctl_applied || !state->dcvs_applied;
+           !state->core_ctl_applied || !state->dcvs_applied ||
+           !state->usb_ssusb_applied || !state->ufs_spm_applied;
 }

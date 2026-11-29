@@ -1912,9 +1912,11 @@ static void test_kona_power(void)
     CHECK(kona_power_needs_retry(&pwr));
     CHECK(!pwr.lpm_applied);
 
-    /* Create qcom_lpm + walt + core_ctl first; dcvs still missing -> partial apply. */
+    /* Create qcom_lpm + walt + core_ctl first; dcvs/usb/ufs still missing -> partial apply. */
     mkdir_p("/sys/devices/system/cpu/qcom_lpm/parameters");
+    mkdir_p("/sys/devices/system/cpu/qcom_lpm/cluster-pd/D0");
     write_file(POWER_LPM_SLEEP_DISABLED, "1\n");
+    write_file(POWER_LPM_CLUSTER_D0_DISABLE, "0\n");
 
     mkdir_p("/proc/sys/walt/input_boost");
     write_file(POWER_WALT_DIR "/sched_long_running_rt_task_ms", "0\n");
@@ -1949,12 +1951,19 @@ static void test_kona_power(void)
     CHECK(pwr.walt_applied);
     CHECK(pwr.core_ctl_applied);
     CHECK(!pwr.dcvs_applied);
+    CHECK(!pwr.usb_ssusb_applied);
+    CHECK(!pwr.ufs_spm_applied);
     CHECK(kona_power_needs_retry(&pwr));
     CHECK(file_is(POWER_LPM_SLEEP_DISABLED, "N"));
+    CHECK(file_is(POWER_LPM_CLUSTER_D0_DISABLE, "1"));
     CHECK(file_is(POWER_WALT_DIR "/sched_boost", "0"));
     CHECK(file_is("/sys/devices/system/cpu/cpu7/core_ctl/min_cpus", "0"));
 
-    /* Populate bus_dcvs and finish on retry. */
+    /* Populate bus_dcvs, a800000.ssusb and 1d84000.ufshc and finish on retry. */
+    mkdir_p("/sys/devices/platform/soc/a800000.ssusb");
+    mkdir_p("/sys/devices/platform/soc/1d84000.ufshc");
+    write_file(POWER_SSUSB_SEC_MODE, "host\n");
+    write_file(POWER_UFSHC_SPM_LVL, "3\n");
     mkdir_p("/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc");
     mkdir_p("/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr");
     mkdir_p("/sys/devices/system/cpu/bus_dcvs/L3/soc:qcom,memlat:l3:gold");
@@ -1975,6 +1984,10 @@ static void test_kona_power(void)
     kona_power_apply(&pwr);
     CHECK(!kona_power_needs_retry(&pwr));
     CHECK(pwr.dcvs_applied);
+    CHECK(pwr.usb_ssusb_applied);
+    CHECK(pwr.ufs_spm_applied);
+    CHECK(file_is(POWER_SSUSB_SEC_MODE, "none"));
+    CHECK(file_is(POWER_UFSHC_SPM_LVL, "5"));
     CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/DDR/boost_freq", "200000"));
     CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/max_freq",
                   "1804000"));

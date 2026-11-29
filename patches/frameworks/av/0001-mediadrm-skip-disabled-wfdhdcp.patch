@@ -1,0 +1,75 @@
+From 39c279510996fbc1df1e184e53a168ecb02a6208 Mon Sep 17 00:00:00 2001
+From: T3 Code <root@ai-coding.local>
+Date: Sun, 29 Nov 2026 11:27:32 +0100
+Subject: [PATCH] libmediadrm: skip disabled wfdhdcp HIDL instance
+
+When a GSI disables wfdhdcphalservice (which crashes with SIGSYS under GSI bionic), the vendor VINTF manifest still declares @1.3::IDrmFactory/wfdhdcp and @1.3::ICryptoFactory/wfdhdcp. Calling getService("wfdhdcp") then loops forever in ServiceManagement::getRawServiceInternal(), waking init every 1 s and wedging MediaDrm callers such as com.android.rkpdapp WidevineProvisioner. Skip "wfdhdcp" when ro.config.disable_wfdhdcp=true.
+---
+ drm/libmediadrm/CryptoHalHidl.cpp | 12 ++++++++++--
+ drm/libmediadrm/DrmUtils.cpp      |  4 ++++
+ 2 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/drm/libmediadrm/CryptoHalHidl.cpp b/drm/libmediadrm/CryptoHalHidl.cpp
+index aebad9f..b8c7b62 100644
+--- a/drm/libmediadrm/CryptoHalHidl.cpp
++++ b/drm/libmediadrm/CryptoHalHidl.cpp
+@@ -20,6 +20,7 @@
+ 
+ #include <android/hardware/drm/1.0/types.h>
+ #include <android/hidl/manager/1.2/IServiceManager.h>
++#include <cutils/properties.h>
+ #include <hidl/ServiceManagement.h>
+ #include <hidlmemory/FrameworkUtils.h>
+ #include <media/hardware/CryptoAPI.h>
+@@ -89,12 +90,16 @@ CryptoHalHidl::~CryptoHalHidl() {}
+ Vector<sp<ICryptoFactory>> CryptoHalHidl::makeCryptoFactories() {
+     Vector<sp<ICryptoFactory>> factories;
+ 
++    const bool skipWfdhdcp = property_get_bool("ro.config.disable_wfdhdcp", false);
+     auto manager = hardware::defaultServiceManager1_2();
+     if (manager != NULL) {
+         manager->listManifestByInterface(
+                 drm::V1_0::ICryptoFactory::descriptor,
+-                [&factories](const hidl_vec<hidl_string>& registered) {
++                [&factories, skipWfdhdcp](const hidl_vec<hidl_string>& registered) {
+                     for (const auto& instance : registered) {
++                        if (skipWfdhdcp && instance == "wfdhdcp") {
++                            continue;
++                        }
+                         auto factory = drm::V1_0::ICryptoFactory::getService(instance);
+                         if (factory != NULL) {
+                             ALOGD("found drm@1.0 ICryptoFactory %s", instance.c_str());
+@@ -104,8 +109,11 @@ Vector<sp<ICryptoFactory>> CryptoHalHidl::makeCryptoFactories() {
+                 });
+         manager->listManifestByInterface(
+                 drm::V1_1::ICryptoFactory::descriptor,
+-                [&factories](const hidl_vec<hidl_string>& registered) {
++                [&factories, skipWfdhdcp](const hidl_vec<hidl_string>& registered) {
+                     for (const auto& instance : registered) {
++                        if (skipWfdhdcp && instance == "wfdhdcp") {
++                            continue;
++                        }
+                         auto factory = drm::V1_1::ICryptoFactory::getService(instance);
+                         if (factory != NULL) {
+                             ALOGD("found drm@1.1 ICryptoFactory %s", instance.c_str());
+diff --git a/drm/libmediadrm/DrmUtils.cpp b/drm/libmediadrm/DrmUtils.cpp
+index a99b1d1..9196c6a 100644
+--- a/drm/libmediadrm/DrmUtils.cpp
++++ b/drm/libmediadrm/DrmUtils.cpp
+@@ -79,9 +79,13 @@ void MakeHidlFactories(const uint8_t uuid[16], V& factories, M& instances) {
+         return;
+     }
+ 
++    const bool skipWfdhdcp = property_get_bool("ro.config.disable_wfdhdcp", false);
+     serviceManager->listManifestByInterface(
+             Hal::descriptor, [&](const hidl_vec<hidl_string>& registered) {
+                 for (const auto& instance : registered) {
++                    if (skipWfdhdcp && instance == "wfdhdcp") {
++                        continue;
++                    }
+                     auto factory = Hal::getService(instance);
+                     if (factory != nullptr) {
+                         instances[instance.c_str()] = Hal::descriptor;
+-- 
+2.56.0
+

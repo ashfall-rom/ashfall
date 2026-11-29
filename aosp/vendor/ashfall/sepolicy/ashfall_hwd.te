@@ -75,11 +75,19 @@ allow ashfall_hwd ashfall_cpu_sysfs:dir r_dir_perms;
 allow ashfall_hwd ashfall_cpu_sysfs:lnk_file read;
 allow ashfall_hwd ashfall_cpu_sysfs:file rw_file_perms;
 
-# Kona SM8250 (soc_id 356) power/idle tuning (issue #233): qcom_lpm, bus_dcvs
-# and /proc/sys/walt (labelled in genfs_contexts so no generic sysfs/proc
-# access is needed).
+# system_server (CpuMonitorService, batterystats-handler) reads cpufreq
+# attributes such as scaling_cur_freq and stats/time_in_state under the
+# relabelled cpufreq trees (issue #233).
+allow system_server ashfall_cpu_sysfs:dir r_dir_perms;
+allow system_server ashfall_cpu_sysfs:lnk_file read;
+allow system_server ashfall_cpu_sysfs:file r_file_perms;
+
+# Kona SM8250 (soc_id 356) power/idle tuning (issue #233): qcom_lpm, bus_dcvs,
+# secondary ssusb/ufshc power knobs and /proc/sys/walt (labelled in
+# file_contexts/genfs_contexts so no generic sysfs/proc access is needed).
 type ashfall_lpm_sysfs, fs_type, sysfs_type;
 type ashfall_dcvs_sysfs, fs_type, sysfs_type;
+type ashfall_power_sysfs, fs_type, sysfs_type;
 type ashfall_walt_proc, fs_type, proc_type;
 
 allow ashfall_hwd ashfall_lpm_sysfs:dir r_dir_perms;
@@ -89,6 +97,8 @@ allow ashfall_hwd ashfall_lpm_sysfs:file rw_file_perms;
 allow ashfall_hwd ashfall_dcvs_sysfs:dir r_dir_perms;
 allow ashfall_hwd ashfall_dcvs_sysfs:lnk_file read;
 allow ashfall_hwd ashfall_dcvs_sysfs:file rw_file_perms;
+
+allow ashfall_hwd ashfall_power_sysfs:file rw_file_perms;
 
 allow ashfall_hwd ashfall_walt_proc:dir r_dir_perms;
 allow ashfall_hwd ashfall_walt_proc:file rw_file_perms;

@@ -20,6 +20,10 @@
 
 #define POWER_LPM_SLEEP_DISABLED \
     "/sys/devices/system/cpu/qcom_lpm/parameters/sleep_disabled"
+#define POWER_LPM_CLUSTER_D0_DISABLE \
+    "/sys/devices/system/cpu/qcom_lpm/cluster-pd/D0/disable"
+#define POWER_SSUSB_SEC_MODE "/sys/devices/platform/soc/a800000.ssusb/mode"
+#define POWER_UFSHC_SPM_LVL "/sys/devices/platform/soc/1d84000.ufshc/spm_lvl"
 #define POWER_WALT_DIR "/proc/sys/walt"
 #define POWER_DCVS_DIR "/sys/devices/system/cpu/bus_dcvs"
 #define POWER_CPU_DIR "/sys/devices/system/cpu"
@@ -29,6 +33,8 @@ typedef struct {
     bool walt_applied;
     bool dcvs_applied;
     bool core_ctl_applied;
+    bool usb_ssusb_applied;
+    bool ufs_spm_applied;
 } kona_power_state;
 
 void kona_power_init(kona_power_state *state);
