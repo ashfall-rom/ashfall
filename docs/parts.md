@@ -105,7 +105,7 @@ immediately to the properties from §2 of the contract; there is no Apply button
 |---|---|---|
 | AshFall settings | `HandheldActivity` | Fan / Lighting / Controller / Power / Memory rows with live summaries, daemon note |
 | Fan | `FanActivity` | main switch, live graph, presets, curve, manual %, fan speed limits, kick, screen-off, throttling override, GPU max frequency |
-| Fan presets | `PresetActivity` | list + per-preset editor: mode, manual %, curve, apply, duplicate, reset, rename, delete |
+| Fan presets | `PresetActivity` / `PresetEditActivity` | list + per-preset editor: mode, manual %, curve, apply, duplicate, reset, rename, delete |
 | Curve | `CurveActivity` | drag-and-D-pad curve editor, live marker, live preview, stress test |
 | Lighting | `LightingActivity` | switch, target, live colour picker, brightness, effect (incl. Match screen), screen rate/delay, speed |
 | Controller | `ControllerActivity` | tester, calibration wizard, factory reset, deadzones, fusion |
@@ -250,7 +250,7 @@ before the first unlock:
   "Smart default" curve; the stock Manual starts at 50 %.
 * A user preset is mode + `manual_pct` *or* `curve`; ids are
   `user.` + 8 hex characters (≤ 32 characters, matching the property limit).
-* The editor is the Power-editor shape (`PresetActivity`): a list of every
+* The editor is the Power-editor shape (`PresetActivity` -> `PresetEditActivity`): a list of every
   preset with the active one marked, and one screen per preset with a read-only
   mode / manual % / curve summary, a single-choice **Mode** row (Quiet /
   Balanced / Performance / Manual / Smart — Off is never offered there), the

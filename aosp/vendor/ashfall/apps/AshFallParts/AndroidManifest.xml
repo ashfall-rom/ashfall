@@ -105,6 +105,13 @@
             android:theme="@style/Theme.AshFall.Settings" />
 
         <activity
+            android:name=".PresetEditActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="@string/preset_editor_edit_title"
+            android:theme="@style/Theme.AshFall.Settings" />
+
+        <activity
             android:name=".CurveActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="true"
@@ -140,6 +147,13 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="false"
             android:label="@string/power_editor_title"
+            android:theme="@style/Theme.AshFall.Settings" />
+
+        <activity
+            android:name=".PowerPresetEditActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="@string/power_editor_edit_title"
             android:theme="@style/Theme.AshFall.Settings" />
 
         <activity
