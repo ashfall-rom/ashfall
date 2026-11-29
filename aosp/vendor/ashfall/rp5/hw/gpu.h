@@ -8,8 +8,7 @@
  *   persist.ashfall.perf.gpu_max_mhz   305..1000, default 670 (stock)
  *
  * The cap is clamped to the highest step the GPU actually exposes (the stock
- * DTB keeps 670 as the top, so a 1000 MHz request is a logged no-op there) and
- * to 670 MHz while the phase-5 thermal throttle override is active.
+ * DTB keeps 670 as the top, so a 1000 MHz request is a logged no-op there).
  *
  * The daemon opens the **resolved device paths below, never the
  * `/sys/class/kgsl/...` symlinks**: following a class symlink needs
@@ -43,6 +42,8 @@
  * measurable energy change. */
 #define GPU_IDLE_TIMER \
     "/sys/devices/platform/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/idle_timer"
+#define GPU_BUS_SPLIT \
+    "/sys/devices/platform/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/bus_split"
 
 /* Older kona DT layouts expose the same nodes without the /platform level. */
 #define GPU_DEVFREQ_MAX_LEGACY \
@@ -55,6 +56,8 @@
     "/sys/devices/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpuclk"
 #define GPU_IDLE_TIMER_LEGACY \
     "/sys/devices/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/idle_timer"
+#define GPU_BUS_SPLIT_LEGACY \
+    "/sys/devices/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/bus_split"
 #define GPU_BUSY \
     "/sys/devices/platform/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpu_busy_percentage"
 #define GPU_BUSY_LEGACY \
@@ -80,8 +83,8 @@ typedef struct {
     int applied_hz;   /* last successfully written cap (for the no-op check) */
     int applied_mhz;  /* actual cap as read back, -1 = unknown */
     int request_mhz;  /* last evaluated request (for change logging) */
-    bool clamped;     /* the throttle override forced <= 670 MHz */
     int idle_ms; /* last idle_timer written, 0 = none yet */
+    int bus_split; /* last bus_split written, -1 = none yet */
     /* Resolved sysfs paths (NULL until the nodes exist; picked once). */
     const char *freqs_path;
     const char *max_path;
@@ -93,12 +96,11 @@ void gpu_state_init(gpu_state *state);
 
 /*
  * Apply request_mhz (clamped to GPU_MIN_MHZ..GPU_MAX_MHZ and to the highest
- * available step <= the request).  While throttle_override is true the cap is
- * clamped to GPU_STOCK_MHZ.  Reads the frequency table on first use and keeps
- * retrying while the node is missing.  Returns the actual cap in MHz, or -1
- * when the sysfs interface is unavailable (logged, never fatal).
+ * available step <= the request).  Reads the frequency table on first use and
+ * keeps retrying while the node is missing.  Returns the actual cap in MHz, or
+ * -1 when the sysfs interface is unavailable (logged, never fatal).
  */
-int gpu_apply(gpu_state *state, int request_mhz, bool throttle_override);
+int gpu_apply(gpu_state *state, int request_mhz);
 
 /*
  * Apply the requested KGSL idle timer (issue #130).  0 selects the stock
@@ -109,6 +111,13 @@ int gpu_apply(gpu_state *state, int request_mhz, bool throttle_override);
  * applied value in ms, or -1 when it could not be written.
  */
 int gpu_apply_idle_ms(gpu_state *state, int request_ms);
+
+/*
+ * Apply KGSL bus_split (#277): 0 when bus_boost is active (keeps GPU/DDR bus
+ * votes coupled), 1 (stock) otherwise.  Idempotent and safe when missing.
+ * Returns the applied value (0 or 1), or -1 on error.
+ */
+int gpu_apply_bus_split(gpu_state *state, bool bus_boost);
 
 /* ashfall.status.perf.gpu_max_mhz: actual cap in MHz, -1 when unavailable. */
 int gpu_status_mhz(const gpu_state *state);

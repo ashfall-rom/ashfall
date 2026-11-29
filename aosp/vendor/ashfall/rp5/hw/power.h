@@ -29,18 +29,28 @@
 #define POWER_CPU_DIR "/sys/devices/system/cpu"
 
 typedef struct {
+    bool pin_big_cores;
+    bool bus_boost;
+} kona_power_settings;
+
+typedef struct {
     bool lpm_applied;
     bool walt_applied;
     bool dcvs_applied;
     bool core_ctl_applied;
     bool usb_ssusb_applied;
     bool ufs_spm_applied;
+    bool applied_pin_big_cores;
+    bool applied_bus_boost;
 } kona_power_state;
 
+void kona_power_settings_default(kona_power_settings *settings);
 void kona_power_init(kona_power_state *state);
 
-/* Apply any pending Kona LPM/WALT/bus_dcvs/core_ctl tunings. */
-void kona_power_apply(kona_power_state *state);
+/* Apply any pending Kona LPM/WALT/bus_dcvs/core_ctl tunings, and re-apply
+ * core_ctl or bus_dcvs whenever settings->pin_big_cores / bus_boost change. */
+void kona_power_apply(kona_power_state *state,
+                      const kona_power_settings *settings);
 
 /* True while at least one subsystem has not yet succeeded. */
 bool kona_power_needs_retry(const kona_power_state *state);

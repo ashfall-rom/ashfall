@@ -26,9 +26,11 @@ preset.  There is no Apply button: every control writes its property and
 | Edit presets | row | opens the preset editor (`PowerPresetActivity`) |
 | CPU load / GPU load | sliders 0..100 % | starts/levels the `hw/Stress` load (#156 §4) |
 | Stress test | status row | countdown; the row stops the load while it runs |
+| Pin big cores online | switch | `persist.ashfall.perf.pin_big_cores` (`core_ctl/min_cpus` 3/1 vs stock 2/0, #277) |
+| Unlock memory & GPU bus | switch | `persist.ashfall.perf.bus_boost` (`bus_dcvs` 2092/1000 MHz + `bus_split=0`, #277) |
 | Override throttling | switch + danger dialog | `ashfall.perf.throttle_override` (not persistent) |
 | Advanced (hidden) | switch + danger dialog | `persist.ashfall.perf.throttle_override_permanent` |
-| Reset to stock | row | stock caps, `schedutil`, 670 MHz GPU, override off, Balanced |
+| Reset to stock | row | stock caps, `schedutil`, 670 MHz GPU, tuning off, override off, Balanced |
 | Version | info row | seven taps reveal Advanced (shared UI pref with the Fan page) |
 
 * The CPU caps, the governor and the GPU cap are **not** on this page any more
@@ -200,6 +202,8 @@ The Performance preset also ships with **Keep GPU clocks between bursts** on
 | `persist.ashfall.perf.cpu_gov` | `ashfall_perf_prop` | app → daemon | one governor for all three policies, default `schedutil`; `schedutil`/`conservative`/`powersave`/`performance` |
 | `persist.ashfall.perf.gpu_max_mhz` | `ashfall_perf_prop` | app → daemon | GPU cap 305..1000 MHz, default 670 |
 | `persist.ashfall.perf.gpu_idle_ms` | `ashfall_perf_prop` | app → daemon | KGSL idle timer: `0` = stock 80 ms, else 80..60000; the Performance preset writes 10000 (#130) |
+| `persist.ashfall.perf.pin_big_cores` | `ashfall_perf_prop` | app → daemon | `1` = `cpu4/core_ctl/min_cpus=3`, `cpu7/core_ctl/min_cpus=1` (keep Gold/Prime online); `0` = stock `2`/`0` (#277) |
+| `persist.ashfall.perf.bus_boost` | `ashfall_perf_prop` | app → daemon | `1` = DDR 768–2092 MHz, LLCC 600–1000 MHz, `bus_split=0`; `0` = stock `bus_dcvs` + `bus_split=1` (#277) |
 | `persist.ashfall.perf.throttle_override` | `ashfall_perf_prop` | app → daemon | `1` = software clock throttling off until reboot |
 | `persist.ashfall.perf.throttle_override_permanent` | `ashfall_prop` | app → daemon | re-apply the override at every boot |
 | `persist.ashfall.power.preset` | `ashfall_prop` | app only | active preset id |
@@ -300,7 +304,6 @@ second stress implementation.
 | One cluster clock unknown | `—` in the clock legend for that cluster |
 | GPU clock unknown | `—` for the GPU clock legend |
 | GPU cap not published | the editor's GPU row shows the preset value without an "actual" claim |
-| GPU clamped by the override | the editor's GPU row adds `Requested N MHz — using 670 MHz while throttling is overridden` for the active preset |
 | Throttle state unsupported (`status = -1`) | the switch is off and its summary says it is not supported |
 | Handheld summary, no daemon | `Balanced · live stats unavailable` |
 

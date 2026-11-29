@@ -476,13 +476,6 @@ public class PowerPresetActivity extends PartsActivity {
                 if (mPreset.gpuMhz > Power.GPU_STOCK_MHZ) {
                     summary += "\n" + getString(R.string.power_gpu_warning_fan);
                 }
-                // The daemon clamps an above-stock cap while the throttling
-                // override is active; say so on the active preset (docs/phase6.md §3).
-                if (isActive() && mPreset.gpuMhz > Power.GPU_STOCK_MHZ
-                        && Power.gpuClampedToStock()) {
-                    summary += "\n" + getString(R.string.power_gpu_summary_clamped,
-                            mPreset.gpuMhz, Power.gpuActualMhz());
-                }
                 mGpu.setSummary(summary);
             }
             if (mGpuIdle != null) {

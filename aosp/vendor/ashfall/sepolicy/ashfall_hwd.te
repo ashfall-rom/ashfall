@@ -24,6 +24,8 @@ type ashfall_led_sysfs, fs_type, sysfs_type;
 #   .../devfreq/3d00000.qcom,kgsl-3d0/min_freq    (write: devfreq floor rescue)
 #   .../kgsl/kgsl-3d0/gpuclk                      (read: live clock, gpu_mhz)
 #   .../kgsl/kgsl-3d0/gpu_busy_percentage         (read: gpu_load_pct, wave 3)
+#   .../kgsl/kgsl-3d0/idle_timer                  (write: keep GPU clocks #130)
+#   .../kgsl/kgsl-3d0/bus_split                   (write: bus_boost #277)
 # Directory traversal is covered by the stock vendor rule
 # `allow { domain - isolated_app_all } vendor_sysfs_kgsl:dir search`.
 type ashfall_gpu_sysfs, fs_type, sysfs_type;

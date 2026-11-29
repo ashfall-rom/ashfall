@@ -65,6 +65,8 @@ _Static_assert(HWD_VALUE_WATCH_MAX >= FAN_CURVE_MAX_LEN + 1,
 #define PROP_CPU_MAX_GOLD "persist.ashfall.perf.cpu_max_gold"
 #define PROP_CPU_MAX_PRIME "persist.ashfall.perf.cpu_max_prime"
 #define PROP_CPU_GOV "persist.ashfall.perf.cpu_gov"
+#define PROP_PERF_PIN_BIG_CORES "persist.ashfall.perf.pin_big_cores"
+#define PROP_PERF_BUS_BOOST "persist.ashfall.perf.bus_boost"
 
 #define PROP_MEM_SWAP_MB "persist.ashfall.mem.swap_mb"
 
@@ -398,6 +400,20 @@ static void read_mem_settings(struct mem_settings *out, bool *changed)
     next.swap_mb = prop_get_int(PROP_MEM_SWAP_MB, 0);
     if (next.swap_mb < 0)
         next.swap_mb = 0;
+
+    if (memcmp(&next, out, sizeof(next)) != 0) {
+        *out = next;
+        *changed = true;
+    }
+}
+
+static void read_kona_power_settings(kona_power_settings *out, bool *changed)
+{
+    kona_power_settings next;
+
+    kona_power_settings_default(&next);
+    next.pin_big_cores = prop_get_bool(PROP_PERF_PIN_BIG_CORES, false);
+    next.bus_boost = prop_get_bool(PROP_PERF_BUS_BOOST, false);
 
     if (memcmp(&next, out, sizeof(next)) != 0) {
         *out = next;
@@ -796,6 +812,7 @@ int main(void)
     cpu_state cpu;
     mem_state mem;
     kona_power_state kona_power;
+    kona_power_settings power_settings;
     struct cpu_settings cpu_settings;
     struct mem_settings mem_settings;
     struct status_cache status;
@@ -807,7 +824,6 @@ int main(void)
     int mem_status_cache[3];
     int throttle_status_cache = -2; /* force the first publish */
     int gpu_request = GPU_STOCK_MHZ;
-    bool gpu_override = false;
     int64_t next_gpu_ms = 0;
     int64_t next_cpu_ms = 0;
     int64_t next_mem_ms = 0;
@@ -869,6 +885,7 @@ int main(void)
     cpu_load_init(&cpu_load);
     mem_state_init(&mem);
     kona_power_init(&kona_power);
+    kona_power_settings_default(&power_settings);
     cpu_settings_default(&cpu_settings);
     mem_settings_default(&mem_settings);
     for (size_t i = 0; i < sizeof(cpu_status_cache) / sizeof(cpu_status_cache[0]); i++)
@@ -927,11 +944,10 @@ int main(void)
     }
 
     /* GPU cap: apply the persisted request once at boot, clamped to the DT
-     * table and to 670 MHz while the throttle override is active. */
+     * table.  The throttle override no longer clamps GPU clocks (#277). */
     gpu_request = prop_get_int_range(PROP_GPU_MAX_MHZ, GPU_STOCK_MHZ,
                                      GPU_MIN_MHZ, GPU_MAX_MHZ);
-    gpu_override = throttle.active;
-    gpu_apply(&gpu, gpu_request, gpu_override);
+    gpu_apply(&gpu, gpu_request);
     publish_gpu_status(&gpu, &gpu_status);
     next_gpu_ms = now + (gpu.available && gpu.applied ? 0 : GPU_RETRY_MS);
 
@@ -944,6 +960,7 @@ int main(void)
 
         read_cpu_settings(&cpu_settings, &unused);
         read_mem_settings(&mem_settings, &unused);
+        read_kona_power_settings(&power_settings, &unused);
     }
     cpu_apply(&cpu, cpu_settings.max_mhz[CPU_CLUSTER_SILVER],
               cpu_settings.max_mhz[CPU_CLUSTER_GOLD],
@@ -953,7 +970,10 @@ int main(void)
     next_mem_ms = mem_needs_retry(&mem_settings, &mem) && mem_retry_left > 0
                       ? now + MEM_RETRY_MS
                       : 0;
-    kona_power_apply(&kona_power);
+    gpu_apply_idle_ms(&gpu, prop_get_int_range(PROP_GPU_IDLE_MS, 0, 0,
+                                               GPU_IDLE_MAX_MS));
+    gpu_apply_bus_split(&gpu, power_settings.bus_boost);
+    kona_power_apply(&kona_power, &power_settings);
     next_power_ms = kona_power_needs_retry(&kona_power) && power_retry_left > 0
                         ? now + POWER_RETRY_MS
                         : 0;
@@ -1114,43 +1134,41 @@ int main(void)
         }
 
         /* --- GPU cap ------------------------------------------------------
-         * Re-evaluated when the property or the throttle override changes,
-         * and retried while the kgsl devfreq node is not available yet. */
+         * Re-evaluated when the property changes, and retried while the kgsl
+         * devfreq node is not available yet.  Throttle override does not
+         * clamp the GPU cap or idle timer (#277). */
         {
             int request = prop_get_int_range(PROP_GPU_MAX_MHZ, GPU_STOCK_MHZ,
                                              GPU_MIN_MHZ, GPU_MAX_MHZ);
-            bool override = throttle.active;
             bool retry = (!gpu.available || !gpu.applied) && now >= next_gpu_ms;
 
-            if (request != gpu_request || override != gpu_override || retry) {
-                gpu_apply(&gpu, request, override);
+            if (request != gpu_request || retry) {
+                gpu_apply(&gpu, request);
                 gpu_request = request;
-                gpu_override = override;
                 next_gpu_ms = now + ((gpu.available && gpu.applied)
                                          ? 0 : GPU_RETRY_MS);
                 publish_gpu_status(&gpu, &gpu_status);
             }
 
-            /* KGSL idle timer from the applied preset (#130), same rule.  It
-             * is a control write, so it must not live in the status tick:
-             * that one is 30 s apart while the panel is off (#233) and a
-             * thermal override has to park the GPU on the stock timer now.
+            /* KGSL idle timer from the applied preset (#130), same rule.
              * gpu_apply_idle_ms() is idempotent and writes only on change. */
-            gpu_apply_idle_ms(&gpu, throttle.active ? 0
-                                  : prop_get_int_range(PROP_GPU_IDLE_MS, 0, 0,
+            gpu_apply_idle_ms(&gpu, prop_get_int_range(PROP_GPU_IDLE_MS, 0, 0,
                                                        GPU_IDLE_MAX_MS));
         }
 
-        /* --- CPU caps / governor and memory ------------------------------
+        /* --- CPU caps / governor, memory and Kona power tuning -----------
          * Same re-evaluate-on-change rule as the GPU cap, plus a retry while
          * cpufreq or /data is not available yet. */
         {
             bool cpu_changed = false;
             bool mem_changed = false;
+            bool power_changed = false;
             bool retry;
 
             read_cpu_settings(&cpu_settings, &cpu_changed);
             read_mem_settings(&mem_settings, &mem_changed);
+            read_kona_power_settings(&power_settings, &power_changed);
+            gpu_apply_bus_split(&gpu, power_settings.bus_boost);
             retry = cpu_needs_retry(&cpu) && now >= next_cpu_ms;
             if (cpu_changed || retry) {
                 cpu_apply(&cpu, cpu_settings.max_mhz[CPU_CLUSTER_SILVER],
@@ -1170,10 +1188,14 @@ int main(void)
                                          ? MEM_RETRY_MS
                                          : 0);
             }
-            if (kona_power_needs_retry(&kona_power) &&
-                now >= next_power_ms && power_retry_left > 0) {
-                power_retry_left--;
-                kona_power_apply(&kona_power);
+            if (power_changed)
+                power_retry_left = POWER_RETRY_BUDGET;
+            retry = kona_power_needs_retry(&kona_power) &&
+                    now >= next_power_ms && power_retry_left > 0;
+            if (power_changed || retry) {
+                if (retry && power_retry_left > 0)
+                    power_retry_left--;
+                kona_power_apply(&kona_power, &power_settings);
                 next_power_ms = (kona_power_needs_retry(&kona_power) &&
                                  power_retry_left > 0)
                                     ? now + POWER_RETRY_MS

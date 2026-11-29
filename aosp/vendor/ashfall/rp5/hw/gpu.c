@@ -148,9 +148,10 @@ void gpu_state_init(gpu_state *state)
         return;
     memset(state, 0, sizeof(*state));
     state->applied_mhz = -1;
+    state->bus_split = -1;
 }
 
-int gpu_apply(gpu_state *state, int request_mhz, bool throttle_override)
+int gpu_apply(gpu_state *state, int request_mhz)
 {
     int request;
     int target_hz;
@@ -158,7 +159,6 @@ int gpu_apply(gpu_state *state, int request_mhz, bool throttle_override)
     int readback_hz = 0;
     static bool logged_missing_max;
     bool was_applied;
-    bool was_clamped;
     int was_mhz;
     int was_request;
 
@@ -170,12 +170,10 @@ int gpu_apply(gpu_state *state, int request_mhz, bool throttle_override)
         state->applied = false;
         state->applied_hz = 0;
         state->applied_mhz = -1;
-        state->clamped = false;
         return -1;
     }
 
     was_applied = state->applied;
-    was_clamped = state->clamped;
     was_mhz = state->applied_mhz;
     was_request = state->request_mhz;
     state->request_mhz = request_mhz;
@@ -200,10 +198,6 @@ int gpu_apply(gpu_state *state, int request_mhz, bool throttle_override)
         request = GPU_MIN_MHZ;
     if (request > GPU_MAX_MHZ)
         request = GPU_MAX_MHZ;
-
-    state->clamped = throttle_override && request > GPU_STOCK_MHZ;
-    if (state->clamped)
-        request = GPU_STOCK_MHZ;
 
     target_hz = pick_hz(state, request);
     if (target_hz <= 0)
@@ -238,13 +232,8 @@ int gpu_apply(gpu_state *state, int request_mhz, bool throttle_override)
         actual_mhz = mhz_from_hz(readback_hz);
 
     /* The kernel clamps to a DT step; report the step, not the request. */
-    if (!was_applied || was_mhz != actual_mhz || was_clamped != state->clamped ||
-        was_request != request_mhz) {
-        if (state->clamped) {
-            ah_logf(AH_LOG_INFO,
-                    "gpu: throttle override active: cap %d MHz "
-                    "(requested %d MHz)", actual_mhz, request_mhz);
-        } else if (actual_mhz > GPU_STOCK_MHZ) {
+    if (!was_applied || was_mhz != actual_mhz || was_request != request_mhz) {
+        if (actual_mhz > GPU_STOCK_MHZ) {
             ah_logf(AH_LOG_INFO, "gpu: cap %d MHz (OC, requested %d MHz)",
                     actual_mhz, request_mhz);
         } else if (request_mhz > GPU_STOCK_MHZ) {
@@ -338,5 +327,35 @@ int gpu_apply_idle_ms(gpu_state *state, int request_ms)
     state->idle_ms = want;
     ah_logf(AH_LOG_INFO, "gpu: idle_timer %d ms (requested %d ms)", want,
             request_ms);
+    return want;
+}
+
+int gpu_apply_bus_split(gpu_state *state, bool bus_boost)
+{
+    int want = bus_boost ? 0 : 1;
+    static bool logged_missing;
+    const char *path;
+
+    if (!state)
+        return -1;
+    if (state->bus_split == want)
+        return want;
+
+    path = pick_path(GPU_BUS_SPLIT, GPU_BUS_SPLIT_LEGACY);
+    if (!path) {
+        if (!logged_missing) {
+            logged_missing = true;
+            ah_logf(AH_LOG_WARN, "gpu: %s unavailable; bus_split unchanged",
+                    GPU_BUS_SPLIT);
+        }
+        return -1;
+    }
+    if (sysfs_write_int(path, want) != 0) {
+        ah_logf(AH_LOG_WARN, "gpu: bus_split <- %d failed", want);
+        return -1;
+    }
+    state->bus_split = want;
+    ah_logf(AH_LOG_INFO, "gpu: bus_split=%d (bus_boost=%d)", want,
+            bus_boost ? 1 : 0);
     return want;
 }

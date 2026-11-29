@@ -222,14 +222,6 @@ public final class Perf {
         return Props.getInt(STATUS_GPU_OC, Integer.MIN_VALUE);
     }
 
-    /**
-     * True when an above-stock request is published as stock, i.e. the daemon
-     * clamps the GPU while the throttle override is active (docs/phase6.md §3).
-     */
-    public static boolean gpuClampedToStock() {
-        return gpuRequestedMhz() > GPU_STOCK_MHZ && gpuOc() == 0;
-    }
-
     /** Whether the fake daemon is enabled (emulator preview only). */
     public static boolean mockEnabled() {
         // Development images only: the flag is a debug.* property and an
@@ -252,11 +244,8 @@ public final class Perf {
         return mhz >= GPU_MIN_MHZ && mhz <= GPU_MAX_MHZ_VALUE ? mhz : GPU_STOCK_MHZ;
     }
 
-    /** The cap the fake daemon would apply: the override wins, then the table. */
+    /** The cap the fake daemon would apply from the available step table. */
     private static int mockCap() {
-        if (Mock.override) {
-            return GPU_STOCK_MHZ;
-        }
         int cap = GPU_MIN_MHZ;
         for (int frequency : GPU_AVAILABLE_MHZ) {
             if (frequency <= Mock.gpuRequested && frequency > cap) {
