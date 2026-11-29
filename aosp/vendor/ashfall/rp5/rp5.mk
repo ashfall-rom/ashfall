@@ -7,4 +7,5 @@ include vendor/ashfall/rp5/display.mk
 include vendor/ashfall/rp5/hw.mk
 include vendor/ashfall/rp5/input.mk
 include vendor/ashfall/rp5/power.mk
+include vendor/ashfall/rp5/selinux.mk
 include vendor/ashfall/rp5/usb.mk
