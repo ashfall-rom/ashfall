@@ -254,8 +254,8 @@ Applying: DisplayManager: survive an unparsable global display configuration
 PASS
 ```
 
-Build host (`epickitrolaz@100.66.37.14`). The LineageOS tree **is synced now**
-(`$REMOTE_SRC=/var/home/epickitrolaz/ashfall/src/lineage`, `frameworks/base` at
+Build host (`$BUILD_HOST`). The LineageOS tree **is synced now**
+(`$REMOTE_SRC=$REMOTE_ROOT/src/lineage`, `frameworks/base` at
 `22de88b7b` plus the two patches an earlier build run applied); this verification clones it
 read-only with `--shared` into `~/ashfall/scratch/`, resets to the pristine base and applies
 the current set — no tree lock needed, nothing mutated:

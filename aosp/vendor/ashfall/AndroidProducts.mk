@@ -27,5 +27,6 @@ PRODUCT_MAKEFILES := \
     $(LOCAL_DIR)/products/ashfall_gsi_arm64.mk
 
 COMMON_LUNCH_CHOICES := \
+    ashfall_gsi_arm64-user \
     ashfall_gsi_arm64-userdebug \
     ashfall_gsi_arm64-eng

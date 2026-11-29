@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AshFall <build@ashfall.local>
+Date: Sun, 29 Nov 2026 18:30:00 +0000
+Subject: [PATCH] init: allow permissive SELinux via debug GSI marker file
+
+When building a GSI for a stock vendor/boot image, the kernel cmdline and
+bootconfig cannot be changed to pass androidboot.selinux=permissive. Allow
+debug builds (where ALLOW_PERMISSIVE_SELINUX is already enabled by the userdebug
+or eng build variant) to boot SELinux permissive when
+/system/etc/selinux/ashfall_permissive is present in the system image.
+
+User/release builds compile with ALLOW_PERMISSIVE_SELINUX=0 and ignore this.
+---
+ init/selinux.cpp | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/init/selinux.cpp b/init/selinux.cpp
+index 1111111..2222222 100644
+--- a/init/selinux.cpp
++++ b/init/selinux.cpp
+@@ -100,6 +100,9 @@ namespace {
+ enum EnforcingStatus { SELINUX_PERMISSIVE, SELINUX_ENFORCING };
+ 
+ EnforcingStatus StatusFromProperty() {
++    if (access("/system/etc/selinux/ashfall_permissive", F_OK) == 0) {
++        return SELINUX_PERMISSIVE;
++    }
+     std::string value;
+     if (android::fs_mgr::GetKernelCmdline("androidboot.selinux", &value) && value == "permissive") {
+         return SELINUX_PERMISSIVE;
+-- 
+2.53.0

@@ -6,7 +6,7 @@
 #
 # Idempotent: the box is only created when missing; apt only installs packages
 # that are not installed; repo/ccache/git are configured only when needed.
-# The Fedora Silverblue host is never modified (nothing is installed outside
+# The host OS is never modified (nothing is installed outside
 # the container; only files under $REMOTE_ROOT and /usr/local/bin inside the box).
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -31,7 +31,7 @@ need ssh base64
 log "build host: $BUILD_HOST  box: $BUILD_BOX  image: $BUILD_BOX_IMAGE  mode: $MODE"
 
 host_sh 'command -v distrobox >/dev/null && command -v podman >/dev/null' >/dev/null ||
-  die "distrobox/podman missing on $BUILD_HOST (Silverblue should ship them)"
+  die "distrobox/podman missing on $BUILD_HOST"
 BOX_PRESENT=0
 
 if host_sh "distrobox list 2>/dev/null | cut -d'|' -f2 | tr -d ' ' | grep -qx $(printf %q "$BUILD_BOX")"; then

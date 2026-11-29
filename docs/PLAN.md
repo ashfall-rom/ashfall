@@ -28,8 +28,9 @@ First a self-built GSI, then a full device ROM.
   ported selectively. Reference for RP5 hardware quirks: the community device
   tree at github.com/Ayn8250Dev (`android_device_retroidpocket_RP5`,
   `android_device_ayn_sxr2130p-common`, kernel, vendor), branch lineage-24.0.
-- Build host: user's PC (Fedora Silverblue 45, 7800X3D, 64 GB RAM, ~930 GB free),
-  over SSH, inside distrobox `ashfall-build` (Ubuntu 24.04). Nothing on the host.
+- Build host: Linux host (64+ GB RAM, ~400+ GB free disk), over SSH or
+  locally, inside an Ubuntu 24.04 container (`ashfall-build`). Nothing is
+  installed on the host OS (see `docs/build-host.md`).
 - Forks of upstream repos live in the GitHub org `ashfall-rom`. While iterating,
   framework changes are `.patch` files in this repo (`patches/`); a fork is
   created only when a patch set stabilises.

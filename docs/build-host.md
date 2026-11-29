@@ -1,44 +1,103 @@
-# Build host
+# Build host setup
 
-The build host is the user's desktop PC, reached over SSH. It is a **Fedora
-Silverblue 45** immutable system: nothing is installed on the host itself.
-Every Android tool lives inside a distrobox container, so `rpm-ostree` stays
-clean and the box can be thrown away and recreated at any time.
+AshFall builds inside an **Ubuntu 24.04** container (`ashfall-build`) so the host
+OS stays untouched and the build environment is reproducible across machines.
+You can run it on a remote Linux build host over SSH (via `distrobox`) or
+locally inside a **Docker / Podman** or **Distrobox** container.
 
-| | |
+## Requirements
+
+| Resource | Minimum / recommended |
 |---|---|
-| Host | `epickitrolaz@100.66.37.14` (Tailscale) |
-| OS | Fedora Silverblue 45, kernel 7.2.x |
-| CPU / RAM | Ryzen 7 7800X3D, 16 threads / 62 GiB |
-| Disk | ~1.9 TB on `/var/home` (~747 GiB free after the sync) |
-| Box | `ashfall-build`, image `docker.io/library/ubuntu:24.04` |
-| Tree | `/var/home/epickitrolaz/ashfall/src/lineage` (`$REMOTE_SRC`) |
+| Host OS | Any 64-bit Linux host (containerized build; nothing is installed on the host) |
+| CPU / RAM | 8+ threads, **64 GB RAM** (Soong analysis alone peaks ~46 GB RSS; add zram/swap if tight) |
+| Disk | **400+ GB free** (~160 GB depth-1 LineageOS 24.0 tree + ~150 GB `out/` + 80 GB `ccache`) |
+| Container | `docker.io/library/ubuntu:24.04` (`ashfall-build`) |
 
-The box is shared between workers: `ashfall-build` (this issue, env + sync),
-`ashfall-fw` (firmware, issue #2) and `ashfall-dev` (adb/fastboot, issue #3)
-are separate containers. Only `ashfall-build` owns the LineageOS tree; anything
-that mutates it must hold `$REMOTE_TREE_LOCK`.
+Configure your connection and paths in `config/ashfall.local.conf` (gitignored;
+loaded after `config/ashfall.conf`):
 
-## Remote layout
+```bash
+BUILD_HOST="user@your-build-host"
+REMOTE_ROOT="/path/to/ashfall"
+BUILD_JOBS="12"
+```
 
-`$HOME` is shared between the host and the box, so all state is plain files
-under `/var/home/epickitrolaz/ashfall` (= `$REMOTE_ROOT`):
+## Container packages (Ubuntu 24.04)
+
+Inside the Ubuntu 24.04 container (Distrobox, Docker, or Podman), install the
+LineageOS 24.0 / AOSP build dependencies:
+
+```bash
+sudo apt-get update && sudo apt-get install -y \
+  bc bison build-essential ccache curl flex g++-multilib gcc-multilib git \
+  git-lfs gnupg gperf imagemagick lib32readline-dev lib32z1-dev libelf-dev \
+  liblz4-tool lz4 libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop \
+  pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python3 \
+  python-is-python3 tmux
+```
+
+Plus Google's `repo` launcher:
+
+```bash
+curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /tmp/repo
+sudo install -m 0755 /tmp/repo /usr/local/bin/repo
+```
+
+### Option A: Distrobox (recommended for remote SSH builds)
+
+`scripts/host/bootstrap.sh` automates Distrobox creation and package setup over
+SSH, or you can create the container manually on the build host:
+
+```bash
+distrobox create --yes --name ashfall-build \
+  --image docker.io/library/ubuntu:24.04 \
+  --additional-flags "--hostname ashfall-build"
+```
+
+Separate containers keep responsibilities isolated when needed:
+* `ashfall-build` — AOSP/LineageOS source sync and builds (holds `$REMOTE_TREE_LOCK`)
+* `ashfall-fw` — firmware extraction and inspection
+* `ashfall-dev` — `adb`/`fastboot` device access (`--device=/dev/bus/usb`)
+
+### Option B: Standalone Docker / Podman container (local builds)
+
+To build locally without SSH or Distrobox, run an Ubuntu 24.04 container with
+your workspace and LineageOS source tree bind-mounted, install the `apt`
+packages and `repo` above, and run `scripts/build.sh --local-tree /path/to/lineage`:
+
+```bash
+docker run -it --name ashfall-build \
+  -v "$PWD":/work/ashfall \
+  -v /path/to/ashfall-data:/var/ashfall \
+  docker.io/library/ubuntu:24.04 bash
+```
+
+Inside the container, configure `ccache` (`ccache --set-config=max_size=80G` and
+`compression=true`) and `git config --global user.name` / `user.email`, then
+sync the LineageOS 24.0 tree into `/var/ashfall/src/lineage` and build with
+`--local-tree /var/ashfall/src/lineage`.
+
+## Directory layout (`$REMOTE_ROOT`)
+
+When using the remote SSH workflow, `$HOME` is shared between the host and the
+Distrobox container under `$REMOTE_ROOT`:
 
 | Path | Purpose |
 |---|---|
-| `src/lineage` | the one LineageOS 24.0 tree (`$REMOTE_SRC`) |
-| `ccache` | ccache dir, configured to `$CCACHE_SIZE` (80G) + compression |
+| `src/lineage` | the shared LineageOS 24.0 tree (`$REMOTE_SRC`) |
+| `ccache` | `ccache` dir, configured to `$CCACHE_SIZE` (80G) + compression |
 | `jobs/<name>` | job state: `cmd.sh`, `log` symlink, `status`, `exit`, `pid` |
 | `logs/sync-<UTC>.log` | detached sync logs |
 | `bin/job-runner.sh` | tiny runner uploaded by `scripts/remote/job.sh` |
 | `manifests` | mirror of this repo's `manifests/` |
 | `ws/<branch>` | rsynced copies of this repo (used by `ws_push`) |
-| `artifacts`, `firmware` | build outputs / stock firmware (other issues) |
+| `artifacts`, `firmware` | build outputs / stock firmware |
 | `.tree.lock` | `flock` file guarding `$REMOTE_SRC` |
 
 ## Bootstrap (`scripts/host/bootstrap.sh`)
 
-Idempotent. Run from the orchestrator/repo machine; it only acts over SSH.
+Idempotent. Run from this repo against `$BUILD_HOST` over SSH:
 
 ```bash
 scripts/host/bootstrap.sh --check   # report only; creates nothing
@@ -51,23 +110,15 @@ script, runs it, and that is the only write.
 
 What it does:
 
-1. Creates `ashfall-build` from Ubuntu 24.04 **only if missing**
+1. Creates `ashfall-build` from `docker.io/library/ubuntu:24.04` **only if missing**
    (`distrobox create --yes ... --additional-flags "--hostname ashfall-build"`).
-2. Installs the LineageOS "Build for X" Ubuntu package list, adapted to 24.04:
-   `bc bison build-essential ccache curl flex g++-multilib gcc-multilib git
-   git-lfs gnupg gperf imagemagick lib32readline-dev lib32z1-dev libelf-dev
-   liblz4-tool lz4 libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop
-   pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python3
-   python-is-python3 tmux`.
-   Only packages that are actually missing are installed (`dpkg-query` probe),
-   so re-running is a no-op.
+2. Installs the Ubuntu 24.04 build packages listed above (only missing packages
+   are installed).
 3. Installs Google's `repo` launcher to `/usr/local/bin/repo` inside the box.
-4. Sets a git identity **only if missing**. The box shares `$HOME` with the
-   host, so when it does set one it lands in the host's `~/.gitconfig`; an
-   existing identity is never overwritten.
+4. Sets a git identity **only if missing** (never overwrites an existing one).
 5. Creates `$REMOTE_CCACHE` with `max_size=$CCACHE_SIZE` and
    `compression=true`.
-6. Creates the remote layout directories and sanity-checks `gcc -m32` and
+6. Creates the `$REMOTE_ROOT` layout directories and sanity-checks `gcc -m32` and
    `python3`.
 
 ## Sync (`scripts/sync.sh`)
@@ -89,10 +140,9 @@ scripts/sync.sh --init-only    # only repo init, no sync
 Details:
 
 - `repo init -u <manifest> -b lineage-24.0 --git-lfs --depth=1`.
-  `--depth=1` was chosen over `--partial-clone --clone-filter=blob:limit=10M`
-  because it is simpler, proven for Lineage builds, and gives the same win
-  (no history); this is a throwaway build tree, no history is ever needed.
-  Switching modes requires deleting `.repo` and re-running `--init-only`.
+  `--depth=1` avoids fetching full git history (~160 GB on disk vs much larger
+  full history). Switching modes requires deleting `.repo` and re-running
+  `--init-only`.
 - `repo sync -c -j<n> --retry-fetches=<n> --no-tags --no-clone-bundle
   --optimized-fetch --prune`. googlesource throttles bursts of fetches with
   HTTP 429; `--retry-fetches` retries inline and a re-run fetches the repos
@@ -141,7 +191,7 @@ kills the tmux server): re-run the job; sync resumes, builds restart.
 
 ## Doctor (`scripts/host/doctor.sh`)
 
-Read-only health check the orchestrator can run any time:
+Read-only health check you can run any time:
 
 ```bash
 scripts/host/doctor.sh
@@ -153,27 +203,9 @@ all apt deps + tools (`repo`, `tmux`, `flock`, `ccache`, `git-lfs`, `rsync`,
 tree presence/size/project count, manifest branch, tree-lock state and the
 `sync` job status. Exit code 1 means a real failure; warnings do not fail.
 
-## Observed timings
+## Disk budget
 
-Measured on 2026-11-12 (Tailscale, host on a ~1 Gbit/s connection):
-
-| Time (UTC) | Tree size | Projects | Note |
-|---|---|---|---|
-| 21:35:07 | 22 MB | 12 | `repo init` done, `repo sync` started |
-| 21:41:43 | 45 GB | 991 | |
-| 21:43:54 | 59 GB | 1040 | |
-| 21:46:58 | 68 GB | 1077 | |
-| 21:50:06 | 89 GB | 1239 | all projects fetched; checkout still running |
-| 22:00:02 | 131 GB | 1239 | first pass ended rc=1: HTTP 429 on 30 repos |
-| 22:03:43 | 131 GB | 1239 | resumed with `-j8 --retry-fetches=5`; fetches the 30 failed repos |
-| 22:20:44 | 160 GB | 1239 | done, exit 0 (`job.sh status sync`) |
-
-Rough numbers: 3-8 GB/min while the network is the bottleneck. A cold sync of a
-depth-1 LineageOS 24.0 tree lands at ~160 GB on disk including `.repo/`
-(first pass 131 GB in 25 min, then ~17 min more to re-fetch the repos that hit
-HTTP 429; the checkout itself is ~40 GB of that). The full build needs another ~150 GB for
-`out/` plus ccache (capped at 80 GB).
-
-Disk budget on `/var/home` (~1.9 TB): tree 160 GB (depth-1, includes
-`.repo/`) + `out/` ~150 GB + ccache 80 GB + artifacts -> comfortable; keep at
-least 200 GB free before a build. `doctor.sh` fails below 200 GB free.
+A cold depth-1 sync of LineageOS 24.0 lands at ~160 GB on disk including
+`.repo/` (~40 GB for the checkout itself), plus ~150 GB for `out/` and up to
+80 GB for `ccache`. Keep at least 200 GB free before a build (`doctor.sh` fails
+below 200 GB free).

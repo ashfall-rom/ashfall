@@ -83,7 +83,7 @@ else
   failc "disk: only ${H[disk_free]:-?} GiB free on $REMOTE_ROOT (want >= 200 GiB: tree ~110 GiB + ccache/out)"
 fi
 if [[ ${H[distrobox]:-no} == yes && ${H[podman]:-no} == yes ]]; then
-  okc "distrobox + podman present on host (nothing installed on Silverblue)"
+  okc "distrobox + podman present on host (containerized build)"
 else
   failc "distrobox/podman missing on host"
 fi

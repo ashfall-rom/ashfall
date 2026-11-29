@@ -1,4 +1,4 @@
-path: /var/home/epickitrolaz/ashfall/firmware/img/lun4_init_boot_a.bin
+path: $REMOTE_FIRMWARE/img/lun4_init_boot_a.bin
 file_size: 8388608
 kind: boot
 header_version: 4
@@ -14,4 +14,4 @@ extra_cmdline:
 kernel_offset: 4096
 ramdisk_offset: 4096
 ramdisk_type: lz4-legacy
-ramdisk: 2010376 bytes @ 4096 -> /var/home/epickitrolaz/ashfall/firmware/img/init_boot/ramdisk
+ramdisk: 2010376 bytes @ 4096 -> $REMOTE_FIRMWARE/img/init_boot/ramdisk

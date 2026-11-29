@@ -1,4 +1,4 @@
-path: /var/home/epickitrolaz/ashfall/firmware/img/lun4_vendor_boot_a.bin
+path: $REMOTE_FIRMWARE/img/lun4_vendor_boot_a.bin
 file_size: 100663296
 kind: vendor_boot
 header_version: 4
@@ -28,6 +28,6 @@ bootconfig: 4 lines
 ramdisk_offset: 4096
 kernel_offset: None
 ramdisk_type: lz4-legacy
-vendor_ramdisk: 9725209 bytes @ 4096 -> /var/home/epickitrolaz/ashfall/firmware/img/vendor_boot/vendor_ramdisk
-dtb: 3184830 bytes @ 9732096 -> /var/home/epickitrolaz/ashfall/firmware/img/vendor_boot/dtb
-bootconfig.txt -> /var/home/epickitrolaz/ashfall/firmware/img/vendor_boot/bootconfig.txt
+vendor_ramdisk: 9725209 bytes @ 4096 -> $REMOTE_FIRMWARE/img/vendor_boot/vendor_ramdisk
+dtb: 3184830 bytes @ 9732096 -> $REMOTE_FIRMWARE/img/vendor_boot/dtb
+bootconfig.txt -> $REMOTE_FIRMWARE/img/vendor_boot/bootconfig.txt

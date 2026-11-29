@@ -70,9 +70,9 @@ Notes:
 - The container name is **`ashfall-dev`**, owned by this device-tooling work.
   Do not reuse `ashfall-build` (builds) or `ashfall-fw` (firmware) -- other
   workers own those.
-- Everything is inside the container; **nothing is installed on Silverblue**.
-- USB access is the `--device=/dev/bus/usb` passthrough plus the desktop's
-  `uaccess` ACL on the device node (`crw-rw-r--+ epickitrolaz`). If `lsusb`
+- Everything is inside the container; **nothing needs to be installed on the host OS**.
+- USB access is the `--device=/dev/bus/usb` passthrough plus the host's
+  `uaccess` ACL on the device node (`crw-rw-r--+ <user>`). If `lsusb`
   shows the RP5 on the host but `run.sh status` does not, check the ACL
   (`getfacl /dev/bus/usb/*/*`) before thinking about udev rules.
 - Recovering from an interrupted first-time provisioning:

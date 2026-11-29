@@ -11,14 +11,14 @@ host into `system.img`, and how to extend the `ashfall_gsi_arm64` product.
 - Flashing and device logs: issue #3.
 
 ```
-orchestrator VM (this repo)                 build host (epickitrolaz@100.66.37.14)
+control machine (this repo)                 build host ($BUILD_HOST)
 ┌──────────────────────────┐   rsync        ┌──────────────────────────────────────┐
 │ scripts/build.sh         │ ─────────────► │ $REMOTE_WS/<branch>/                 │
 │  ws_push                 │                │   ├── aosp/          (overlay)       │
 │  detach job              │                │   ├── patches/                       │
 └──────────────────────────┘                │   └── scripts/patches.sh             │
                                             │                                      │
-                                            │ distrobox: ashfall-build             │
+                                            │ container: ashfall-build (Ubuntu 24) │
                                             │  tmux ashfall-<build-id>             │
                                             │   run.sh (generated)                 │
                                             │    flock $REMOTE_TREE_LOCK           │
@@ -32,25 +32,66 @@ orchestrator VM (this repo)                 build host (epickitrolaz@100.66.37.1
 ## Quick start
 
 ```bash
-# start a build (returns immediately; everything runs detached on the host)
+# debug build (test-keys, SELinux permissive, adb root + debugging on)
+scripts/build.sh --profile debug
+
+# release build (private release-keys, SELinux enforcing, root/debugging off)
+scripts/build.sh --profile release
+
+# standard default build (userdebug, enforcing, adb root toggleable)
 scripts/build.sh
 
-# follow it and pull the artifacts into out/<build-id>/
+# follow a build and pull the artifacts into out/<build-id>/
 scripts/build.sh --fetch <build-id> --wait
 
 # full rebuild (wipes <tree>/out), custom parallelism
 scripts/build.sh --clean --jobs 16
 
-# ext4 fallback instead of the default EROFS system image
-scripts/build.sh --fs ext4
+# local container build (inside Docker/Podman/Distrobox with synced tree)
+scripts/build.sh --profile debug --local-tree /path/to/lineage
 
 # see exactly what would happen, without touching the host
 scripts/build.sh --dry-run
 ```
 
 A build id looks like `20261112-214335-ashfall_gsi_arm64-userdebug-4508355f5a99`
-(UTC start, product, variant, AshFall commit; `-dirty` when the checkout had
-uncommitted changes).
+(or `...-debug-userdebug-...` / `...-release-user-...` when `--profile` is
+passed; `-dirty` when the checkout had uncommitted changes).
+
+## Build profiles (`--profile debug | release`)
+
+| Setting | `--profile debug` | `--profile release` | Default (no `--profile`) |
+|---|---|---|---|
+| Variant | `userdebug` | `user` | `GSI_VARIANT` (`userdebug`) |
+| Signing keys | Public AOSP `test-keys` | Private `release-keys` (`vendor/lineage-priv/keys/keys.mk`) | Private keys if present, else `test-keys` |
+| SELinux | **Permissive** everywhere (`/system/etc/selinux/ashfall_permissive`) | **Enforcing** everywhere (`ALLOW_PERMISSIVE_SELINUX=0`) | **Enforcing** |
+| ADB root | **On by default** (`ro.debuggable=1`, `ro.secure=0`, `su` included) | **Off** (`ro.debuggable=0`, `ro.secure=1`) | `ro.debuggable=1`, toggle in Developer options |
+| USB debugging | **On by default, no RSA prompt** (`ro.adb.secure=0`) | **Off by default, RSA auth on** (`ro.adb.secure=1`) | On (`userdebug`), RSA auth on |
+| Trust warnings | Expected (`test-keys` + permissive) | **Zero warnings** | Zero warnings if signed with private keys |
+
+### Private signing keys (`--profile release`)
+
+`--profile release` refuses to build unless `$REMOTE_SRC/vendor/lineage-priv/keys/keys.mk`
+exists (it must stay outside this git repository and be backed up off-site).
+Generate the full key set inside the `ashfall-build` container:
+
+```bash
+mkdir -p "$TREE/vendor/lineage-priv/keys" && chmod 700 "$TREE/vendor/lineage-priv/keys"
+cd "$TREE/vendor/lineage-priv/keys"
+SUBJECT="/C=US/ST=California/L=Mountain View/O=AshFall/OU=AshFall/CN=AshFall/emailAddress=security@ashfall.local"
+for name in releasekey platform shared media networkstack sdk_sandbox bluetooth nfc cts_uicc_2021; do
+  printf '\n' | "$TREE/development/tools/make_key" "$name" "$SUBJECT" || true
+done
+cp -p releasekey.pk8 testkey.pk8
+cp -p releasekey.x509.pem testkey.x509.pem
+printf 'PRODUCT_DEFAULT_DEV_CERTIFICATE := vendor/lineage-priv/keys/releasekey\n' > keys.mk
+chmod 600 *.pk8 && chmod 644 *.x509.pem keys.mk
+```
+
+(`testkey.*` is copied from `releasekey.*` so `system/sepolicy/private/keys.conf`
+can resolve `$DEFAULT_SYSTEM_DEV_CERTIFICATE/testkey.x509.pem`.)
+Note: migrating a device between `test-keys` and private `release-keys` changes
+platform APK signatures and requires wiping userdata (`--wipe`).
 
 ## What `scripts/build.sh` does
 

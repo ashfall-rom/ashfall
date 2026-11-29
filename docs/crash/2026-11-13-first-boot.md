@@ -42,7 +42,7 @@ the Qualcomm app watchdog (`msm_watchdog … Causing a QCOM Apps Watchdog bite!`
 and the PBL re-enumerated as `05c6:900e`, keeping RAM (battery-backed).
 Nothing was written, erased, programmed or reset to capture it.
 
-1. Build host (`epickitrolaz@100.66.37.14`, Fedora Silverblue 45, bare metal,
+1. Build host (`$BUILD_HOST`, bare metal,
    not a VM) showed `05c6:900e QUSB_BULK_SN:64ADE251` at **USB 2.0 high speed**
    and **no** `qcserial`/`option`/`usb_wwan` module loaded.
 2. A dedicated rootless podman box `ashfall-edl` (Ubuntu 24.04 + bkerler/edl
@@ -203,7 +203,7 @@ touching the tree or the device:
 
 | | |
 |---|---|
-| image | `/var/home/epickitrolaz/ashfall/crash/boot-debug.img` |
+| image | `$REMOTE_ROOT/crash/boot-debug.img` |
 | sha256 | `d52765fbf1fa56cd455315c83e03ee04cfce8af542c2ce41cc47bef701692378` |
 | size | 55 672 832 bytes |
 | header | v4, `os_version 13.0.0`, `os_patch_level 2024-07`, ramdisk 0 |
@@ -227,7 +227,7 @@ Use (RAM only, **nothing is flashed**; the flashed
 ```bash
 # leave 900e first (the dumps are saved; this is the point of no return)
 edl reset                                # or power-cycle with Vol- held
-fastboot boot /var/home/epickitrolaz/ashfall/crash/boot-debug.img
+fastboot boot "$REMOTE_ROOT/crash/boot-debug.img"
 # on the next panic the device returns to 900e; then:
 scripts/device/ramdump.sh                # preflight + read-only dump + extraction
 ```

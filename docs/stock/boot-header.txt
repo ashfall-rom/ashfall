@@ -1,4 +1,4 @@
-path: /var/home/epickitrolaz/ashfall/firmware/img/lun4_boot_a.bin
+path: $REMOTE_FIRMWARE/img/lun4_boot_a.bin
 file_size: 100663296
 kind: boot
 header_version: 4
@@ -14,4 +14,4 @@ extra_cmdline:
 kernel_offset: 4096
 ramdisk_offset: 55672832
 ramdisk_type: None
-kernel: 55667200 bytes @ 4096 -> /var/home/epickitrolaz/ashfall/firmware/img/boot/kernel
+kernel: 55667200 bytes @ 4096 -> $REMOTE_FIRMWARE/img/boot/kernel

@@ -29,6 +29,7 @@ export ASH_ROOT
 
 DO_CLEAN=0
 JOBS=""
+PROFILE=""
 VARIANT=""
 PRODUCT=""
 DO_XZ=0
@@ -45,15 +46,21 @@ Usage: scripts/build.sh [options]
        scripts/build.sh --fetch <build-id> [--wait]
 
 Build options:
+  --profile P        build profile: debug | release
+                       debug:   userdebug, test-keys, SELinux permissive,
+                                adb root + debugging on without RSA prompt
+                       release: user, private release-keys (requires
+                                vendor/lineage-priv/keys/keys.mk), SELinux
+                                enforcing, root off, debugging off
   --clean            wipe <tree>/out before building (full rebuild; ccache
                      still helps). Default: incremental build in the shared tree.
   --jobs N           parallel jobs (default: BUILD_JOBS from config, else nproc)
-  --variant V        build variant (default: GSI_VARIANT, userdebug)
+  --variant V        build variant (default: GSI_VARIANT, userdebug; or from --profile)
   --product P        product (default: GSI_PRODUCT, ashfall_gsi_arm64)
   --fs ext4|erofs    system.img filesystem (default: ext4 - the stock RP5
                      first-stage fstab only mounts ext4 system, issue #39)
   --xz               also produce system.img.xz in the artifact directory
-  --build-id ID      explicit build id (default: <utc>-<product>-<variant>-<sha>)
+  --build-id ID      explicit build id (default: <utc>-<product>[-<profile>]-<variant>-<sha>)
   --dry-run          print the plan (paths, lunch release, commands) and exit;
                      touches nothing
   --local-tree DIR   run the same pipeline against a tree on THIS machine
@@ -78,6 +85,8 @@ EOF
 
 while (( $# > 0 )); do
   case $1 in
+    --profile) [[ $# -ge 2 ]] || die "--profile needs debug or release"; PROFILE=$2; shift 2 ;;
+    --profile=*) PROFILE=${1#*=}; shift ;;
     --clean) DO_CLEAN=1; shift ;;
     --jobs) [[ $# -ge 2 ]] || die "--jobs needs a number"; JOBS=$2; shift 2 ;;
     --jobs=*) JOBS=${1#*=}; shift ;;
@@ -102,6 +111,18 @@ while (( $# > 0 )); do
 done
 
 load_config
+
+case $PROFILE in
+  '') ;;
+  debug)
+    [[ -z $VARIANT ]] && VARIANT=userdebug
+    ;;
+  release)
+    [[ -z $VARIANT ]] && VARIANT=user
+    [[ $VARIANT == user ]] || die "--profile release requires --variant user (got '$VARIANT')"
+    ;;
+  *) die "unsupported --profile '$PROFILE' (debug|release)" ;;
+esac
 
 [[ -z $VARIANT ]] && VARIANT=$GSI_VARIANT
 [[ -z $PRODUCT ]] && PRODUCT=$GSI_PRODUCT
@@ -140,8 +161,13 @@ if [[ -n $(git -C "$ASH_ROOT" status --porcelain 2>/dev/null) ]]; then
 fi
 
 make_id() {
-  printf '%s-%s-%s-%s%s\n' \
-    "$(date -u +%Y%m%d-%H%M%S)" "$PRODUCT" "$VARIANT" "$GIT_SHA" "$ID_DIRTY"
+  if [[ -n $PROFILE ]]; then
+    printf '%s-%s-%s-%s-%s%s\n' \
+      "$(date -u +%Y%m%d-%H%M%S)" "$PRODUCT" "$PROFILE" "$VARIANT" "$GIT_SHA" "$ID_DIRTY"
+  else
+    printf '%s-%s-%s-%s%s\n' \
+      "$(date -u +%Y%m%d-%H%M%S)" "$PRODUCT" "$VARIANT" "$GIT_SHA" "$ID_DIRTY"
+  fi
 }
 
 validate_id() {
@@ -229,6 +255,7 @@ AshFall GSI build plan
   mode          : $MODE
   build id      : $BUILD_ID
   product       : $PRODUCT
+  profile       : ${PROFILE:-standard (default)}
   variant       : $VARIANT
   system fs     : $FS (ext4 fallback via --fs ext4)
   release       : ${LUNCH_RELEASE:-auto-detect (vendor/lineage/vars/aosp_target_release, then release configs)}
@@ -266,6 +293,10 @@ preflight() {
     die "$TREE/build/envsetup.sh missing - tree is not usable yet (sync still running?)"
   host_sh "test -f $(printf %q "$TREE/vendor/lineage/build/target/product/lineage_gsi_arm64.mk")" ||
     die "$TREE is not usable yet: vendor/lineage/build/target/product/lineage_gsi_arm64.mk is missing (sync still running? see issue #1)"
+  if [[ $PROFILE == release ]]; then
+    host_sh "test -f $(printf %q "$TREE/vendor/lineage-priv/keys/keys.mk")" ||
+      die "--profile release requires private signing keys at $TREE/vendor/lineage-priv/keys/keys.mk (see docs/building.md)"
+  fi
   box_names=$(host_sh "distrobox list 2>/dev/null" | awk -F'|' 'NF>=2 {gsub(/^[ \t]+|[ \t]+$/,"",$2); print $2}' || true)
   if ! grep -qx -- "$BUILD_BOX" <<<"$box_names"; then
     die "distrobox container '$BUILD_BOX' not found on $BUILD_HOST (issue #1: scripts/host/)"
@@ -302,6 +333,7 @@ export ASH_TREE=$(printf %q "$TREE")
 export ASH_WS=$(printf %q "$WS")
 export ASH_BUILD_ID=$(printf %q "$BUILD_ID")
 export ASH_PRODUCT=$(printf %q "$PRODUCT")
+export ASH_BUILD_PROFILE=$(printf %q "$PROFILE")
 export ASH_VARIANT=$(printf %q "$VARIANT")
 export ASH_RELEASE=$(printf %q "$LUNCH_RELEASE")
 export ASH_JOBS=$(printf %q "$JOBS")
@@ -325,6 +357,16 @@ export ASH_MIN_FREE_GB=$(printf %q "${ASH_MIN_FREE_GB:-60}")
 export LC_ALL=C
 export TZ=UTC
 EOF
+    if [[ $PROFILE == debug ]]; then
+      cat <<'EOF'
+export WITH_ADB_INSECURE=true
+export WITH_SU=true
+EOF
+    else
+      cat <<'EOF'
+unset WITH_ADB_INSECURE WITH_SU
+EOF
+    fi
     cat <<'RUNSH'
 
 set -euo pipefail
@@ -653,6 +695,7 @@ BUILD_END=$(date +%s)
 {
   echo "build_id=$ASH_BUILD_ID"
   echo "product=$ASH_PRODUCT"
+  echo "profile=${ASH_BUILD_PROFILE:-standard}"
   echo "variant=$ASH_VARIANT"
   echo "release=$RELEASE_USED"
   echo "target_device=$TARGET_DEVICE_USED"
@@ -761,6 +804,9 @@ fi
 mkdir -p "$OUT_ROOT"
 
 if [[ $MODE == local ]]; then
+  if [[ $PROFILE == release && ! -f $TREE/vendor/lineage-priv/keys/keys.mk ]]; then
+    die "--profile release requires private signing keys at $TREE/vendor/lineage-priv/keys/keys.mk (see docs/building.md)"
+  fi
   write_run_script "$JOB_DIR"
   launch_local
   exit 0
