@@ -248,11 +248,10 @@ Behaviour:
   `/sys/class/kgsl` symlinks.
 * If `devfreq/max_freq` is missing (early boot, or an image without the OC
   steps) the daemon retries every 5 s and never crashes.
-* While the phase-5 throttle override is active (`ashfall.perf.throttle_override`
-  or `persist.ashfall.perf.throttle_override_permanent`), the cap is clamped to
-  **670 MHz** and `gpu_oc` is published as `0`; the request is re-applied when
-  the override ends.  This prevents 1 GHz with the GPU clock trips raised to
-  110 °C.
+* The phase-5 throttle override (`ashfall.perf.throttle_override` or
+  `persist.ashfall.perf.throttle_override_permanent`) raises only the software
+  thermal clock trips and **does not** clamp the GPU cap or reset
+  `idle_timer` (#277), so benchmarking at 1000 MHz stays uncapped.
 * devfreq refuses `max_freq < min_freq`; if the governor has raised `min_freq`
   above the requested cap, the daemon first lowers `min_freq` (never raises it)
   and retries once.
@@ -277,6 +276,7 @@ under both the `/platform` and the legacy `/devices/soc` prefixes:
 /sys/devices/platform/soc/3d00000\.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpuclk
 /sys/devices/platform/soc/3d00000\.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpu_busy_percentage
 /sys/devices/platform/soc/3d00000\.qcom,kgsl-3d0/kgsl/kgsl-3d0/idle_timer
+/sys/devices/platform/soc/3d00000\.qcom,kgsl-3d0/kgsl/kgsl-3d0/bus_split
 /sys/devices/platform/soc/3d00000\.qcom,kgsl-3d0/devfreq/3d00000\.qcom,kgsl-3d0/max_freq
 /sys/devices/platform/soc/3d00000\.qcom,kgsl-3d0/devfreq/3d00000\.qcom,kgsl-3d0/min_freq
 ```
@@ -353,7 +353,7 @@ roughly 10 % of a short burst, so `ashfall-hwd` follows a per-preset request:
 | `persist.ashfall.perf.gpu_idle_ms` | `idle_timer` |
 |---|---|
 | `10000` (the Power editor's **Keep GPU clocks between bursts** switch) | **10 000 ms** |
-| `0` / missing, or the thermal override active | **80 ms** (stock) |
+| `0` / missing | **80 ms** (stock) |
 
 The built-in **Performance** preset ships with the switch on; Balanced, Low
 power and every user preset default to off, so a fresh device (Balanced) keeps
@@ -474,8 +474,7 @@ with verification enabled, the OC image will not boot; run `--stock` first.
   min) before it becomes a daily setting; if a unit resets, use 940.
 * Sustained clocks depend on the fan and the thermal profile.  The phase-5
   override deliberately raises the software clock trips (CPU 105 °C, GPU
-  110 °C); while it is active the GPU cap is clamped to 670 MHz — the UI shows
-  both through `ashfall.status.perf.*`.
+  110 °C) without clamping the GPU frequency cap or `idle_timer` (#277).
 * The GPU rail voltage rises with the selected corner (352/384/416); the
   regulator levels are defined by the stock PMIC/regulator DT, not added here.
 

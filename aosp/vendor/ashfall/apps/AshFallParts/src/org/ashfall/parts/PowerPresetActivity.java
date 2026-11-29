@@ -210,6 +210,8 @@ public class PowerPresetActivity extends PartsActivity {
         private Preference mGovernor;
         private Preference mGpu;
         private TogglePreference mGpuIdle;
+        private TogglePreference mPinBigCores;
+        private TogglePreference mBusBoost;
 
         static PresetEditFragment newInstance(String presetId) {
             final PresetEditFragment fragment = new PresetEditFragment();
@@ -244,6 +246,8 @@ public class PowerPresetActivity extends PartsActivity {
             addGovernorRow(screen);
             addGpuRow(screen);
             addGpuIdleRow(screen);
+            addPinBigCoresRow(screen);
+            addBusBoostRow(screen);
 
             syncControls();
             setPreferenceScreen(screen);
@@ -408,6 +412,32 @@ public class PowerPresetActivity extends PartsActivity {
             screen.addPreference(mGpuIdle);
         }
 
+        /** Keep all Gold and Prime cores online via core_ctl/min_cpus (#277). */
+        private void addPinBigCoresRow(PreferenceScreen screen) {
+            mPinBigCores = new TogglePreference(requireContext());
+            mPinBigCores.setKey("power_editor_pin_big_cores");
+            mPinBigCores.setTitle(R.string.power_pin_big_cores_title);
+            mPinBigCores.setSummaryText(getString(R.string.power_pin_big_cores_summary));
+            mPinBigCores.setOnToggleRequestedListener((preference, desired) -> {
+                mPreset.pinBigCores = desired;
+                commit();
+            });
+            screen.addPreference(mPinBigCores);
+        }
+
+        /** Unlock DDR/LLCC bus_dcvs and disable KGSL bus split (#277). */
+        private void addBusBoostRow(PreferenceScreen screen) {
+            mBusBoost = new TogglePreference(requireContext());
+            mBusBoost.setKey("power_editor_bus_boost");
+            mBusBoost.setTitle(R.string.power_bus_boost_title);
+            mBusBoost.setSummaryText(getString(R.string.power_bus_boost_summary));
+            mBusBoost.setOnToggleRequestedListener((preference, desired) -> {
+                mPreset.busBoost = desired;
+                commit();
+            });
+            screen.addPreference(mBusBoost);
+        }
+
         private CapSliderPreference newCapSlider(String key, int title, int min, int max) {
             final CapSliderPreference slider =
                     new CapSliderPreference(requireContext(), CAP_STEP_MHZ);
@@ -476,17 +506,16 @@ public class PowerPresetActivity extends PartsActivity {
                 if (mPreset.gpuMhz > Power.GPU_STOCK_MHZ) {
                     summary += "\n" + getString(R.string.power_gpu_warning_fan);
                 }
-                // The daemon clamps an above-stock cap while the throttling
-                // override is active; say so on the active preset (docs/phase6.md §3).
-                if (isActive() && mPreset.gpuMhz > Power.GPU_STOCK_MHZ
-                        && Power.gpuClampedToStock()) {
-                    summary += "\n" + getString(R.string.power_gpu_summary_clamped,
-                            mPreset.gpuMhz, Power.gpuActualMhz());
-                }
                 mGpu.setSummary(summary);
             }
             if (mGpuIdle != null) {
                 mGpuIdle.setChecked(mPreset.keepGpuClocks);
+            }
+            if (mPinBigCores != null) {
+                mPinBigCores.setChecked(mPreset.pinBigCores);
+            }
+            if (mBusBoost != null) {
+                mBusBoost.setChecked(mPreset.busBoost);
             }
             if (mHeader != null) {
                 mHeader.setTitle(mPreset.displayName(requireContext()));

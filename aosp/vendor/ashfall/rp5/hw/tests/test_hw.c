@@ -1339,13 +1339,13 @@ static void test_gpu(void)
     gpu_state gpu;
 
     gpu_state_init(&gpu);
-    CHECK_EQ(gpu_apply(&gpu, 670, false), 670);
+    CHECK_EQ(gpu_apply(&gpu, 670), 670);
     CHECK_EQ(read_int(max_freq), 670000000);
     CHECK_EQ(gpu_status_mhz(&gpu), 670);
     CHECK_EQ(gpu_status_oc(&gpu), 0);
 
     /* Stock DT table: 1000 MHz is not a step yet - logged no-op, not a crash. */
-    CHECK_EQ(gpu_apply(&gpu, 1000, false), 670);
+    CHECK_EQ(gpu_apply(&gpu, 1000), 670);
     CHECK_EQ(read_int(max_freq), 670000000);
     CHECK_EQ(gpu_status_oc(&gpu), 0);
 
@@ -1354,26 +1354,19 @@ static void test_gpu(void)
                "1000000000 940000000 850000000 765000000 670000000 587000000 "
                "525000000 490000000 441600000 400000000 305000000\n");
     gpu_state_init(&gpu);
-    CHECK_EQ(gpu_apply(&gpu, 1000, false), 1000);
+    CHECK_EQ(gpu_apply(&gpu, 1000), 1000);
     CHECK_EQ(read_int(max_freq), 1000000000);
     CHECK_EQ(gpu_status_mhz(&gpu), 1000);
     CHECK_EQ(gpu_status_oc(&gpu), 1);
 
     /* Highest available step <= the request. */
-    CHECK_EQ(gpu_apply(&gpu, 900, false), 850);
+    CHECK_EQ(gpu_apply(&gpu, 900), 850);
     CHECK_EQ(read_int(max_freq), 850000000);
-    CHECK_EQ(gpu_apply(&gpu, 441, false), 400); /* 441.6 MHz is above 441 */
-    CHECK_EQ(gpu_apply(&gpu, 305, false), 305);
+    CHECK_EQ(gpu_apply(&gpu, 441), 400); /* 441.6 MHz is above 441 */
+    CHECK_EQ(gpu_apply(&gpu, 305), 305);
     CHECK_EQ(read_int(max_freq), 305000000);
-    CHECK_EQ(gpu_apply(&gpu, 670, false), 670);
-
-    /* The phase-5 throttle override clamps the cap to stock 670 MHz. */
-    CHECK_EQ(gpu_apply(&gpu, 1000, true), 670);
-    CHECK_EQ(read_int(max_freq), 670000000);
-    CHECK_EQ(gpu_status_mhz(&gpu), 670);
-    CHECK_EQ(gpu_status_oc(&gpu), 0);
-    /* ... and leaving the override re-applies the persisted request. */
-    CHECK_EQ(gpu_apply(&gpu, 1000, false), 1000);
+    CHECK_EQ(gpu_apply(&gpu, 670), 670);
+    CHECK_EQ(gpu_apply(&gpu, 1000), 1000);
     CHECK_EQ(read_int(max_freq), 1000000000);
 
     /* The property is 305..1000, default 670, invalid -> 670. */
@@ -1403,7 +1396,7 @@ static void test_gpu(void)
     /* A missing kgsl devfreq node is a logged no-op, not a crash. */
     remove_rel(FAKE_KGSL_DEV);
     gpu_state_init(&gpu);
-    CHECK_EQ(gpu_apply(&gpu, 1000, false), -1);
+    CHECK_EQ(gpu_apply(&gpu, 1000), -1);
     CHECK_EQ(gpu_status_mhz(&gpu), -1);
     CHECK_EQ(gpu_status_oc(&gpu), -1);
 
@@ -1416,21 +1409,23 @@ static void test_gpu(void)
     write_file(FAKE_KGSL_LEGACY_KGSL "/gpu_available_frequencies",
                "1000000000 940000000 850000000 765000000 670000000 305000000\n");
     gpu_state_init(&gpu);
-    CHECK_EQ(gpu_apply(&gpu, 1000, false), 1000);
+    CHECK_EQ(gpu_apply(&gpu, 1000), 1000);
     CHECK_EQ(read_int(FAKE_KGSL_DEVFREQ_LEGACY "/max_freq"), 1000000000);
     CHECK_EQ(gpu_status_oc(&gpu), 1);
     remove_rel(FAKE_KGSL_LEGACY);
 }
 
-/* --- issue #130: KGSL idle timer request -------------------------------- */
+/* --- issue #130: KGSL idle timer request & #277 bus_split -------------- */
 
 static void test_gpu_idle_timer(void)
 {
     const char *idle = FAKE_KGSL_DEV "/kgsl/kgsl-3d0/idle_timer";
+    const char *bus_split = FAKE_KGSL_DEV "/kgsl/kgsl-3d0/bus_split";
     gpu_state gpu;
 
     mkdir_p(FAKE_KGSL_DEV "/kgsl/kgsl-3d0");
     write_file(idle, "80\n");
+    write_file(bus_split, "1\n");
 
     gpu_state_init(&gpu);
     /* 0 is the stock request. */
@@ -1452,10 +1447,19 @@ static void test_gpu_idle_timer(void)
     CHECK_EQ(gpu_apply_idle_ms(&gpu, 5), GPU_IDLE_STOCK_MS);
     CHECK_EQ(gpu_apply_idle_ms(&gpu, 999999), GPU_IDLE_MAX_MS);
 
+    /* bus_split (#277): 1 by default, 0 when bus_boost is enabled. */
+    CHECK_EQ(gpu_apply_bus_split(&gpu, false), 1);
+    CHECK_EQ(read_int(bus_split), 1);
+    CHECK_EQ(gpu_apply_bus_split(&gpu, true), 0);
+    CHECK_EQ(read_int(bus_split), 0);
+    CHECK_EQ(gpu_apply_bus_split(&gpu, false), 1);
+    CHECK_EQ(read_int(bus_split), 1);
+
     /* A missing node is a logged no-op, not a crash. */
     remove_rel(FAKE_KGSL_DEV "/kgsl/kgsl-3d0");
     gpu_state_init(&gpu);
     CHECK_EQ(gpu_apply_idle_ms(&gpu, GPU_IDLE_PERFORMANCE_MS), -1);
+    CHECK_EQ(gpu_apply_bus_split(&gpu, true), -1);
 }
 
 /* --- phase 6: live GPU clock for the Power page graph (#124) ------------- */
@@ -1877,6 +1881,7 @@ static void test_kick_max_lowered(void)
 static void test_kona_power(void)
 {
     kona_power_state pwr;
+    kona_power_settings set;
     static const char *const boost_domains[] = {"DDR", "LLCC", "L3", "DDRQOS"};
     static const char *const dcvs_files[] = {
         "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/mbps_zones",
@@ -1888,6 +1893,7 @@ static void test_kona_power(void)
         "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/guard_band_mbps",
         "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/up_scale",
         "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/idle_mbps",
+        "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/min_freq",
         "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/max_freq",
         "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/window_ms",
         "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/mbps_zones",
@@ -1899,6 +1905,7 @@ static void test_kona_power(void)
         "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/guard_band_mbps",
         "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/up_scale",
         "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/idle_mbps",
+        "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/min_freq",
         "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/max_freq",
         "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/window_ms",
         "/sys/devices/system/cpu/bus_dcvs/L3/soc:qcom,memlat:l3:gold/ipm_ceil",
@@ -1908,7 +1915,8 @@ static void test_kona_power(void)
 
     /* Missing tree: stays unapplied and requests retry without crashing. */
     kona_power_init(&pwr);
-    kona_power_apply(&pwr);
+    kona_power_settings_default(&set);
+    kona_power_apply(&pwr, &set);
     CHECK(kona_power_needs_retry(&pwr));
     CHECK(!pwr.lpm_applied);
 
@@ -1946,7 +1954,7 @@ static void test_kona_power(void)
     write_file("/sys/devices/system/cpu/cpu7/core_ctl/task_thres", "0\n");
     write_file("/sys/devices/system/cpu/cpu7/core_ctl/nr_prev_assist_thresh", "0\n");
 
-    kona_power_apply(&pwr);
+    kona_power_apply(&pwr, &set);
     CHECK(pwr.lpm_applied);
     CHECK(pwr.walt_applied);
     CHECK(pwr.core_ctl_applied);
@@ -1957,6 +1965,7 @@ static void test_kona_power(void)
     CHECK(file_is(POWER_LPM_SLEEP_DISABLED, "N"));
     CHECK(file_is(POWER_LPM_CLUSTER_D0_DISABLE, "1"));
     CHECK(file_is(POWER_WALT_DIR "/sched_boost", "0"));
+    CHECK(file_is("/sys/devices/system/cpu/cpu4/core_ctl/min_cpus", "2"));
     CHECK(file_is("/sys/devices/system/cpu/cpu7/core_ctl/min_cpus", "0"));
 
     /* Populate bus_dcvs, a800000.ssusb and 1d84000.ufshc and finish on retry. */
@@ -1981,7 +1990,7 @@ static void test_kona_power(void)
     for (size_t i = 0; i < sizeof(dcvs_files) / sizeof(dcvs_files[0]); i++)
         write_file(dcvs_files[i], "0\n");
 
-    kona_power_apply(&pwr);
+    kona_power_apply(&pwr, &set);
     CHECK(!kona_power_needs_retry(&pwr));
     CHECK(pwr.dcvs_applied);
     CHECK(pwr.usb_ssusb_applied);
@@ -1991,8 +2000,52 @@ static void test_kona_power(void)
     CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/DDR/boost_freq", "200000"));
     CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/max_freq",
                   "1804000"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/min_freq",
+                  "200000"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/max_freq",
+                  "933000"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/min_freq",
+                  "150000"));
     CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/L3/soc:qcom,memlat:l3:prime/ipm_ceil",
                   "20000"));
+
+    /* Runtime toggle ON (#277): pin big cores and unlock DDR/LLCC bus. */
+    set.pin_big_cores = true;
+    set.bus_boost = true;
+    kona_power_apply(&pwr, &set);
+    CHECK(file_is("/sys/devices/system/cpu/cpu4/core_ctl/min_cpus", "3"));
+    CHECK(file_is("/sys/devices/system/cpu/cpu7/core_ctl/min_cpus", "1"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/max_freq",
+                  "2092000"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/min_freq",
+                  "768000"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/io_percent",
+                  "50"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/max_freq",
+                  "1000000"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/min_freq",
+                  "600000"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/io_percent",
+                  "35"));
+
+    /* Runtime toggle OFF (#277): restores stock core_ctl and bus_dcvs values. */
+    set.pin_big_cores = false;
+    set.bus_boost = false;
+    kona_power_apply(&pwr, &set);
+    CHECK(file_is("/sys/devices/system/cpu/cpu4/core_ctl/min_cpus", "2"));
+    CHECK(file_is("/sys/devices/system/cpu/cpu7/core_ctl/min_cpus", "0"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/max_freq",
+                  "1804000"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/min_freq",
+                  "200000"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/io_percent",
+                  "80"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/max_freq",
+                  "933000"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/min_freq",
+                  "150000"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/io_percent",
+                  "50"));
 }
 
 int main(void)

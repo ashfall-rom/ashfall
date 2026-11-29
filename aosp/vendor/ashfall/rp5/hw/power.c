@@ -85,15 +85,13 @@ static bool apply_walt(void)
     return true;
 }
 
-static bool apply_core_ctl(void)
+static bool apply_core_ctl(bool pin_big_cores)
 {
-    static const struct kv_node nodes[] = {
-        {POWER_CPU_DIR "/cpu4/core_ctl/min_cpus", "2"},
+    static const struct kv_node base_nodes[] = {
         {POWER_CPU_DIR "/cpu4/core_ctl/busy_up_thres", "60"},
         {POWER_CPU_DIR "/cpu4/core_ctl/busy_down_thres", "30"},
         {POWER_CPU_DIR "/cpu4/core_ctl/offline_delay_ms", "100"},
         {POWER_CPU_DIR "/cpu4/core_ctl/task_thres", "3"},
-        {POWER_CPU_DIR "/cpu7/core_ctl/min_cpus", "0"},
         {POWER_CPU_DIR "/cpu7/core_ctl/busy_up_thres", "60"},
         {POWER_CPU_DIR "/cpu7/core_ctl/busy_down_thres", "30"},
         {POWER_CPU_DIR "/cpu7/core_ctl/offline_delay_ms", "100"},
@@ -101,12 +99,19 @@ static bool apply_core_ctl(void)
         {POWER_CPU_DIR "/cpu7/core_ctl/nr_prev_assist_thresh", "1"},
         {POWER_CPU_DIR "/cpu0/core_ctl/enable", "0"},
     };
+    const struct kv_node min_nodes[] = {
+        {POWER_CPU_DIR "/cpu4/core_ctl/min_cpus", pin_big_cores ? "3" : "2"},
+        {POWER_CPU_DIR "/cpu7/core_ctl/min_cpus", pin_big_cores ? "1" : "0"},
+    };
 
     if (!sysfs_exists(POWER_CPU_DIR "/cpu4/core_ctl/min_cpus"))
         return false;
-    if (!write_all(nodes, sizeof(nodes) / sizeof(nodes[0])))
+    if (!write_all(base_nodes, sizeof(base_nodes) / sizeof(base_nodes[0])))
         return false;
-    ah_logf(AH_LOG_INFO, "power: core_ctl tuning applied");
+    if (!write_all(min_nodes, sizeof(min_nodes) / sizeof(min_nodes[0])))
+        return false;
+    ah_logf(AH_LOG_INFO, "power: core_ctl tuning applied (pin_big_cores=%d)",
+            pin_big_cores ? 1 : 0);
     return true;
 }
 
@@ -123,37 +128,55 @@ static bool set_boost_to_hw_min(const char *domain)
     return sysfs_write_str(boost_path, val) == 0;
 }
 
-static bool apply_bus_dcvs(void)
+static bool apply_bus_dcvs(bool bus_boost)
 {
     static const char *const boost_domains[] = {"DDR", "LLCC", "L3", "DDRQOS"};
-    static const struct kv_node nodes[] = {
+    static const struct kv_node base_nodes[] = {
         {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/mbps_zones",
          "4577 7110 9155 12298 14236 15258"},
         {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/sample_ms", "4"},
-        {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/io_percent", "50"},
         {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/hist_memory", "20"},
         {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/hyst_length", "10"},
         {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/down_thres", "30"},
         {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/guard_band_mbps", "0"},
         {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/up_scale", "250"},
         {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/idle_mbps", "1600"},
-        {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/max_freq", "933000"},
         {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/window_ms", "40"},
         {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/mbps_zones",
          "1720 2086 2929 3879 5161 5931 6881 7980"},
         {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/sample_ms", "4"},
-        {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/io_percent", "80"},
         {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/hist_memory", "20"},
         {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/hyst_length", "10"},
         {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/down_thres", "30"},
         {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/guard_band_mbps", "0"},
         {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/up_scale", "250"},
         {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/idle_mbps", "1600"},
-        {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/max_freq", "1804000"},
         {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/window_ms", "40"},
         {POWER_DCVS_DIR "/L3/soc:qcom,memlat:l3:gold/ipm_ceil", "4000"},
         {POWER_DCVS_DIR "/L3/soc:qcom,memlat:l3:prime/ipm_ceil", "20000"},
         {POWER_DCVS_DIR "/DDRQOS/soc:qcom,memlat:ddrqos:gold/ipm_ceil", "50"},
+    };
+    const struct kv_node boost_nodes[] = {
+        {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/io_percent",
+         bus_boost ? "35" : "50"},
+        {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/max_freq",
+         bus_boost ? "1000000" : "933000"},
+        {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/min_freq",
+         bus_boost ? "600000" : "150000"},
+        {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/io_percent",
+         bus_boost ? "50" : "80"},
+        {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/max_freq",
+         bus_boost ? "2092000" : "1804000"},
+        {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/min_freq",
+         bus_boost ? "768000" : "200000"},
+    };
+    const struct kv_node stock_nodes[] = {
+        {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/io_percent", "50"},
+        {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/min_freq", "150000"},
+        {POWER_DCVS_DIR "/LLCC/90b6400.qcom,bwmon-llcc/max_freq", "933000"},
+        {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/io_percent", "80"},
+        {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/min_freq", "200000"},
+        {POWER_DCVS_DIR "/DDR/9091000.qcom,bwmon-ddr/max_freq", "1804000"},
     };
     bool ok = true;
 
@@ -163,11 +186,26 @@ static bool apply_bus_dcvs(void)
         if (!set_boost_to_hw_min(boost_domains[i]))
             ok = false;
     }
-    if (!write_all(nodes, sizeof(nodes) / sizeof(nodes[0])))
+    if (!write_all(base_nodes, sizeof(base_nodes) / sizeof(base_nodes[0])))
         ok = false;
+    if (bus_boost) {
+        if (!write_all(boost_nodes, sizeof(boost_nodes) / sizeof(boost_nodes[0])))
+            ok = false;
+    } else {
+        if (!write_all(stock_nodes, sizeof(stock_nodes) / sizeof(stock_nodes[0])))
+            ok = false;
+    }
     if (ok)
-        ah_logf(AH_LOG_INFO, "power: bus_dcvs tuning applied");
+        ah_logf(AH_LOG_INFO, "power: bus_dcvs tuning applied (bus_boost=%d)",
+                bus_boost ? 1 : 0);
     return ok;
+}
+
+void kona_power_settings_default(kona_power_settings *settings)
+{
+    if (!settings)
+        return;
+    memset(settings, 0, sizeof(*settings));
 }
 
 void kona_power_init(kona_power_state *state)
@@ -177,18 +215,33 @@ void kona_power_init(kona_power_state *state)
     memset(state, 0, sizeof(*state));
 }
 
-void kona_power_apply(kona_power_state *state)
+void kona_power_apply(kona_power_state *state,
+                      const kona_power_settings *settings)
 {
+    kona_power_settings def;
+    const kona_power_settings *set = settings;
+
     if (!state)
         return;
+    if (!set) {
+        kona_power_settings_default(&def);
+        set = &def;
+    }
     if (!state->lpm_applied)
         state->lpm_applied = apply_lpm();
     if (!state->walt_applied)
         state->walt_applied = apply_walt();
-    if (!state->core_ctl_applied)
-        state->core_ctl_applied = apply_core_ctl();
-    if (!state->dcvs_applied)
-        state->dcvs_applied = apply_bus_dcvs();
+    if (!state->core_ctl_applied ||
+        state->applied_pin_big_cores != set->pin_big_cores) {
+        state->core_ctl_applied = apply_core_ctl(set->pin_big_cores);
+        if (state->core_ctl_applied)
+            state->applied_pin_big_cores = set->pin_big_cores;
+    }
+    if (!state->dcvs_applied || state->applied_bus_boost != set->bus_boost) {
+        state->dcvs_applied = apply_bus_dcvs(set->bus_boost);
+        if (state->dcvs_applied)
+            state->applied_bus_boost = set->bus_boost;
+    }
     if (!state->usb_ssusb_applied)
         state->usb_ssusb_applied = apply_usb_ssusb_sec();
     if (!state->ufs_spm_applied)

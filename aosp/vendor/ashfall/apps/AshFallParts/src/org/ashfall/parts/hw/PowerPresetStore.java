@@ -48,7 +48,7 @@ public final class PowerPresetStore {
     private static final String KEY_PRESETS = "presets";
     private static final String KEY_VERSION = "version";
     private static final String KEY_SEEDED = "seeded";
-    private static final int VERSION = 3;
+    private static final int VERSION = 4;
 
     public static final String ID_LOW_POWER = "builtin.low_power";
     public static final String ID_BALANCED = "builtin.balanced";
@@ -118,12 +118,13 @@ public final class PowerPresetStore {
 
     /**
      * The built-in Performance preset: stock CPU, the 850 MHz GPU step,
-     * `performance`, and the GPU clock kept between bursts (#130).
+     * `performance`, GPU clock kept between bursts (#130), big/prime cores
+     * pinned online and memory/GPU bus unlocked (#277).
      */
     public static PowerPreset performance() {
         return PowerPreset.builtin(ID_PERFORMANCE, "Performance", Power.SILVER_STOCK_MHZ,
                 Power.GOLD_STOCK_MHZ, Power.PRIME_STOCK_MHZ, Power.GOV_PERFORMANCE,
-                Power.PERFORMANCE_GPU_MHZ, true);
+                Power.PERFORMANCE_GPU_MHZ, true, true, true);
     }
 
     public synchronized boolean rename(PowerPreset preset, String name) {
@@ -223,6 +224,8 @@ public final class PowerPresetStore {
         existing.governor = table.governor;
         existing.gpuMhz = table.gpuMhz;
         existing.keepGpuClocks = table.keepGpuClocks;
+        existing.pinBigCores = table.pinBigCores;
+        existing.busBoost = table.busBoost;
         existing.builtin = true;
         persist();
         return true;
@@ -278,6 +281,8 @@ public final class PowerPresetStore {
         existing.governor = table.governor;
         existing.gpuMhz = table.gpuMhz;
         existing.keepGpuClocks = table.keepGpuClocks;
+        existing.pinBigCores = table.pinBigCores;
+        existing.busBoost = table.busBoost;
         existing.builtin = true;
     }
 
@@ -335,6 +340,16 @@ public final class PowerPresetStore {
                         if (!object.has("keep_gpu_clocks")
                                 && ID_PERFORMANCE.equals(preset.id)) {
                             preset.keepGpuClocks = true;
+                        }
+                        // v3 -> v4: Performance preset enables core pinning and
+                        // bus boost by default (#277); other presets keep stock.
+                        if (!object.has("pin_big_cores")
+                                && ID_PERFORMANCE.equals(preset.id)) {
+                            preset.pinBigCores = true;
+                        }
+                        if (!object.has("bus_boost")
+                                && ID_PERFORMANCE.equals(preset.id)) {
+                            preset.busBoost = true;
                         }
                         mPresets.add(preset);
                     }

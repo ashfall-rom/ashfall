@@ -51,6 +51,10 @@ public final class Power {
     public static final String CPU_MAX_PRIME = "persist.ashfall.perf.cpu_max_prime";
     /** One governor for all three policies; default {@code schedutil}. */
     public static final String CPU_GOV = "persist.ashfall.perf.cpu_gov";
+    /** Keep all Gold and Prime cores online via {@code core_ctl/min_cpus}. */
+    public static final String PIN_BIG_CORES = "persist.ashfall.perf.pin_big_cores";
+    /** Unlock DDR/LLCC bus_dcvs caps/floors and disable KGSL bus split. */
+    public static final String BUS_BOOST = "persist.ashfall.perf.bus_boost";
     /** App-only: the id of the active power preset. */
     public static final String PRESET = "persist.ashfall.power.preset";
 
@@ -257,7 +261,7 @@ public final class Power {
 
     /**
      * Applies a preset: the caps, the governor, the GPU cap, the GPU idle
-     * timer (#130), then its id.
+     * timer (#130), core pinning and memory/bus boost (#277), then its id.
      */
     public static void apply(PowerPreset preset) {
         if (preset == null) {
@@ -270,6 +274,8 @@ public final class Power {
         setGpuMhz(preset.gpuMhz);
         Perf.setGpuIdleMs(preset.keepGpuClocks
                 ? Perf.GPU_IDLE_PERFORMANCE_MS : 0);
+        setPinBigCores(preset.pinBigCores);
+        setBusBoost(preset.busBoost);
         setPresetId(preset.id);
     }
 
@@ -285,8 +291,40 @@ public final class Power {
         setGovernor(GOV_SCHEDUTIL);
         setGpuMhz(GPU_STOCK_MHZ);
         Perf.setGpuIdleMs(0);
+        setPinBigCores(false);
+        setBusBoost(false);
         setThrottleOverride(false);
         setPresetId(PowerPresetStore.ID_BALANCED);
+    }
+
+    public static boolean pinBigCores() {
+        if (mockEnabled()) {
+            return Mock.pinBigCores;
+        }
+        return Props.getBoolean(PIN_BIG_CORES, false);
+    }
+
+    public static void setPinBigCores(boolean enabled) {
+        if (mockEnabled()) {
+            Mock.pinBigCores = enabled;
+            return;
+        }
+        Props.set(PIN_BIG_CORES, enabled ? "1" : "0");
+    }
+
+    public static boolean busBoost() {
+        if (mockEnabled()) {
+            return Mock.busBoost;
+        }
+        return Props.getBoolean(BUS_BOOST, false);
+    }
+
+    public static void setBusBoost(boolean enabled) {
+        if (mockEnabled()) {
+            Mock.busBoost = enabled;
+            return;
+        }
+        Props.set(BUS_BOOST, enabled ? "1" : "0");
     }
 
     /**
@@ -339,11 +377,6 @@ public final class Power {
             return mockGpuCap() > GPU_STOCK_MHZ ? 1 : 0;
         }
         return Perf.gpuOc();
-    }
-
-    /** An above-stock request published as stock: the override clamps the GPU. */
-    public static boolean gpuClampedToStock() {
-        return gpuRequestedMhz() > GPU_STOCK_MHZ && gpuOc() == 0;
     }
 
     public static boolean throttleActive() {
@@ -572,11 +605,8 @@ public final class Power {
         return Math.max(idle, Stress.get().gpuPct());
     }
 
-    /** The fake daemon clamps like the real one: the override wins, then the table. */
+    /** The fake daemon clamps only to the GPU step table. */
     private static int mockGpuCap() {
-        if (Mock.override) {
-            return GPU_STOCK_MHZ;
-        }
         int cap = GPU_MIN_MHZ;
         for (int frequency : GPU_STEPS) {
             if (frequency <= Mock.gpu && frequency > cap) {
@@ -594,6 +624,8 @@ public final class Power {
         static String governor = GOV_SCHEDUTIL;
         static String presetId = "";
         static int gpu = GPU_STOCK_MHZ;
+        static boolean pinBigCores;
+        static boolean busBoost;
         static boolean override;
         static boolean permanent;
     }
