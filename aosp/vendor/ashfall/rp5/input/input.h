@@ -42,4 +42,7 @@ void input_reload_calibration(struct input_ctx *ctx);
  * control socket, and a late factory copy is visible without a restart. */
 void input_publish_cal_source(struct input_ctx *ctx);
 
+/* True unless debug.tracing.screen_state is "1" (Display.STATE_OFF). */
+bool input_screen_is_on(void);
+
 #endif /* ASHFALL_INPUT_H */

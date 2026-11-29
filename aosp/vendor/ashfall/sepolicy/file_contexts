@@ -74,3 +74,9 @@
 /sys/devices/soc/3d00000\.qcom,kgsl-3d0/kgsl/kgsl-3d0/idle_timer u:object_r:ashfall_gpu_sysfs:s0
 /sys/devices/soc/3d00000\.qcom,kgsl-3d0/devfreq/3d00000\.qcom,kgsl-3d0/max_freq u:object_r:ashfall_gpu_sysfs:s0
 /sys/devices/soc/3d00000\.qcom,kgsl-3d0/devfreq/3d00000\.qcom,kgsl-3d0/min_freq u:object_r:ashfall_gpu_sysfs:s0
+
+# Kona SM8250 secondary USB controller & UFS suspend level (issue #233).
+# Exact-path specs (escaped dots) win over vendor_file_contexts regexes
+# (e.g. vendor_sysfs_usb_device on a800000.ssusb/mode).
+/sys/devices/platform/soc/a800000\.ssusb/mode u:object_r:ashfall_power_sysfs:s0
+/sys/devices/platform/soc/1d84000\.ufshc/spm_lvl u:object_r:ashfall_power_sysfs:s0

@@ -12,6 +12,7 @@
 #include "led.h"
 #include "mem.h"
 #include "plat.h"
+#include "power.h"
 #include "thermal.h"
 #include "throttle.h"
 
@@ -1873,6 +1874,127 @@ static void test_kick_max_lowered(void)
     CHECK_EQ(fan_control_tick(&fan, 400, 2000 + FAN_KICK_MS + 1, true), 5);
 }
 
+static void test_kona_power(void)
+{
+    kona_power_state pwr;
+    static const char *const boost_domains[] = {"DDR", "LLCC", "L3", "DDRQOS"};
+    static const char *const dcvs_files[] = {
+        "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/mbps_zones",
+        "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/sample_ms",
+        "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/io_percent",
+        "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/hist_memory",
+        "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/hyst_length",
+        "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/down_thres",
+        "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/guard_band_mbps",
+        "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/up_scale",
+        "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/idle_mbps",
+        "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/max_freq",
+        "/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc/window_ms",
+        "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/mbps_zones",
+        "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/sample_ms",
+        "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/io_percent",
+        "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/hist_memory",
+        "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/hyst_length",
+        "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/down_thres",
+        "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/guard_band_mbps",
+        "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/up_scale",
+        "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/idle_mbps",
+        "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/max_freq",
+        "/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/window_ms",
+        "/sys/devices/system/cpu/bus_dcvs/L3/soc:qcom,memlat:l3:gold/ipm_ceil",
+        "/sys/devices/system/cpu/bus_dcvs/L3/soc:qcom,memlat:l3:prime/ipm_ceil",
+        "/sys/devices/system/cpu/bus_dcvs/DDRQOS/soc:qcom,memlat:ddrqos:gold/ipm_ceil",
+    };
+
+    /* Missing tree: stays unapplied and requests retry without crashing. */
+    kona_power_init(&pwr);
+    kona_power_apply(&pwr);
+    CHECK(kona_power_needs_retry(&pwr));
+    CHECK(!pwr.lpm_applied);
+
+    /* Create qcom_lpm + walt + core_ctl first; dcvs/usb/ufs still missing -> partial apply. */
+    mkdir_p("/sys/devices/system/cpu/qcom_lpm/parameters");
+    mkdir_p("/sys/devices/system/cpu/qcom_lpm/cluster-pd/D0");
+    write_file(POWER_LPM_SLEEP_DISABLED, "1\n");
+    write_file(POWER_LPM_CLUSTER_D0_DISABLE, "0\n");
+
+    mkdir_p("/proc/sys/walt/input_boost");
+    write_file(POWER_WALT_DIR "/sched_long_running_rt_task_ms", "0\n");
+    write_file(POWER_WALT_DIR "/sched_upmigrate", "85 85\n");
+    write_file(POWER_WALT_DIR "/sched_downmigrate", "75 75\n");
+    write_file(POWER_WALT_DIR "/sched_group_upmigrate", "90\n");
+    write_file(POWER_WALT_DIR "/sched_group_downmigrate", "75\n");
+    write_file(POWER_WALT_DIR "/sched_walt_rotate_big_tasks", "0\n");
+    write_file(POWER_WALT_DIR "/sched_coloc_downmigrate_ns", "0\n");
+    write_file(POWER_WALT_DIR "/sched_boost", "1\n");
+    write_file(POWER_WALT_DIR "/input_boost/input_boost_freq", "0\n");
+    write_file(POWER_WALT_DIR "/input_boost/input_boost_ms", "0\n");
+
+    mkdir_p("/sys/devices/system/cpu/cpu0/core_ctl");
+    mkdir_p("/sys/devices/system/cpu/cpu4/core_ctl");
+    mkdir_p("/sys/devices/system/cpu/cpu7/core_ctl");
+    write_file("/sys/devices/system/cpu/cpu0/core_ctl/enable", "1\n");
+    write_file("/sys/devices/system/cpu/cpu4/core_ctl/min_cpus", "3\n");
+    write_file("/sys/devices/system/cpu/cpu4/core_ctl/busy_up_thres", "0\n");
+    write_file("/sys/devices/system/cpu/cpu4/core_ctl/busy_down_thres", "0\n");
+    write_file("/sys/devices/system/cpu/cpu4/core_ctl/offline_delay_ms", "0\n");
+    write_file("/sys/devices/system/cpu/cpu4/core_ctl/task_thres", "0\n");
+    write_file("/sys/devices/system/cpu/cpu7/core_ctl/min_cpus", "1\n");
+    write_file("/sys/devices/system/cpu/cpu7/core_ctl/busy_up_thres", "0\n");
+    write_file("/sys/devices/system/cpu/cpu7/core_ctl/busy_down_thres", "0\n");
+    write_file("/sys/devices/system/cpu/cpu7/core_ctl/offline_delay_ms", "0\n");
+    write_file("/sys/devices/system/cpu/cpu7/core_ctl/task_thres", "0\n");
+    write_file("/sys/devices/system/cpu/cpu7/core_ctl/nr_prev_assist_thresh", "0\n");
+
+    kona_power_apply(&pwr);
+    CHECK(pwr.lpm_applied);
+    CHECK(pwr.walt_applied);
+    CHECK(pwr.core_ctl_applied);
+    CHECK(!pwr.dcvs_applied);
+    CHECK(!pwr.usb_ssusb_applied);
+    CHECK(!pwr.ufs_spm_applied);
+    CHECK(kona_power_needs_retry(&pwr));
+    CHECK(file_is(POWER_LPM_SLEEP_DISABLED, "N"));
+    CHECK(file_is(POWER_LPM_CLUSTER_D0_DISABLE, "1"));
+    CHECK(file_is(POWER_WALT_DIR "/sched_boost", "0"));
+    CHECK(file_is("/sys/devices/system/cpu/cpu7/core_ctl/min_cpus", "0"));
+
+    /* Populate bus_dcvs, a800000.ssusb and 1d84000.ufshc and finish on retry. */
+    mkdir_p("/sys/devices/platform/soc/a800000.ssusb");
+    mkdir_p("/sys/devices/platform/soc/1d84000.ufshc");
+    write_file(POWER_SSUSB_SEC_MODE, "host\n");
+    write_file(POWER_UFSHC_SPM_LVL, "3\n");
+    mkdir_p("/sys/devices/system/cpu/bus_dcvs/LLCC/90b6400.qcom,bwmon-llcc");
+    mkdir_p("/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr");
+    mkdir_p("/sys/devices/system/cpu/bus_dcvs/L3/soc:qcom,memlat:l3:gold");
+    mkdir_p("/sys/devices/system/cpu/bus_dcvs/L3/soc:qcom,memlat:l3:prime");
+    mkdir_p("/sys/devices/system/cpu/bus_dcvs/DDRQOS/soc:qcom,memlat:ddrqos:gold");
+    for (size_t i = 0; i < sizeof(boost_domains) / sizeof(boost_domains[0]); i++) {
+        char p[PATH_MAX];
+        snprintf(p, sizeof(p), "/sys/devices/system/cpu/bus_dcvs/%s/hw_min_freq",
+                 boost_domains[i]);
+        write_file(p, "200000\n");
+        snprintf(p, sizeof(p), "/sys/devices/system/cpu/bus_dcvs/%s/boost_freq",
+                 boost_domains[i]);
+        write_file(p, "1353000\n");
+    }
+    for (size_t i = 0; i < sizeof(dcvs_files) / sizeof(dcvs_files[0]); i++)
+        write_file(dcvs_files[i], "0\n");
+
+    kona_power_apply(&pwr);
+    CHECK(!kona_power_needs_retry(&pwr));
+    CHECK(pwr.dcvs_applied);
+    CHECK(pwr.usb_ssusb_applied);
+    CHECK(pwr.ufs_spm_applied);
+    CHECK(file_is(POWER_SSUSB_SEC_MODE, "none"));
+    CHECK(file_is(POWER_UFSHC_SPM_LVL, "5"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/DDR/boost_freq", "200000"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/DDR/9091000.qcom,bwmon-ddr/max_freq",
+                  "1804000"));
+    CHECK(file_is("/sys/devices/system/cpu/bus_dcvs/L3/soc:qcom,memlat:l3:prime/ipm_ceil",
+                  "20000"));
+}
+
 int main(void)
 {
     if (make_sysfs() < 0) {
@@ -1914,6 +2036,7 @@ int main(void)
     test_cpu_load();
     test_mem();
     test_kick_max_lowered();
+    test_kona_power();
 
     /* best effort cleanup */
     {

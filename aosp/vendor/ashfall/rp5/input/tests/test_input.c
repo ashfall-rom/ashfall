@@ -2910,6 +2910,26 @@ static void test_shadow_route(void)
                                 capture_emit, &cap), 0);
 }
 
+static void test_screen_state(void)
+{
+    unsetenv("debug.tracing.screen_state");
+    CHECK(input_screen_is_on());
+
+    setenv("debug.tracing.screen_state", "", 1);
+    CHECK(input_screen_is_on());
+
+    setenv("debug.tracing.screen_state", "2", 1);
+    CHECK(input_screen_is_on());
+
+    setenv("debug.tracing.screen_state", "1", 1);
+    CHECK(!input_screen_is_on());
+
+    setenv("debug.tracing.screen_state", "3", 1);
+    CHECK(input_screen_is_on());
+
+    unsetenv("debug.tracing.screen_state");
+}
+
 int main(void)
 {
     make_dir();
@@ -2965,6 +2985,7 @@ int main(void)
     test_shadow_route();
     test_fusion_node_mergeable();
     test_fusion_hotplug();
+    test_screen_state();
 
     {
         char cmd[PATH_MAX + 32];

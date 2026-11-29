@@ -7,6 +7,7 @@
 #include "input.h"
 #include "plat.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 void input_publish_cal_source(struct input_ctx *ctx)
@@ -43,4 +44,13 @@ void input_reload_calibration(struct input_ctx *ctx)
 
     if (changed && ctx->on_calibration_changed)
         ctx->on_calibration_changed(ctx);
+}
+
+bool input_screen_is_on(void)
+{
+    char buf[16];
+
+    if (prop_get_str("debug.tracing.screen_state", buf, sizeof(buf)) < 0)
+        return true;
+    return atoi(buf) != 1;
 }

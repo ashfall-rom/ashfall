@@ -59,5 +59,32 @@ genfscon sysfs /devices/system/cpu/cpu5/cpufreq u:object_r:ashfall_cpu_sysfs:s0
 genfscon sysfs /devices/system/cpu/cpu6/cpufreq u:object_r:ashfall_cpu_sysfs:s0
 genfscon sysfs /devices/system/cpu/cpu7/cpufreq u:object_r:ashfall_cpu_sysfs:s0
 
+# Kona SM8250 (soc_id 356) power/idle tuning (issue #233).
+# Stock init.kernel.post_boot.sh skips init.kernel.post_boot-kona.sh on
+# soc_id 356, leaving qcom_lpm sleep_disabled=1, sched_boost=1, core_ctl and
+# bus_dcvs unconfigured.
+genfscon sysfs /devices/system/cpu/cpu0/core_ctl u:object_r:ashfall_cpu_sysfs:s0
+genfscon sysfs /devices/system/cpu/cpu4/core_ctl u:object_r:ashfall_cpu_sysfs:s0
+genfscon sysfs /devices/system/cpu/cpu7/core_ctl u:object_r:ashfall_cpu_sysfs:s0
+genfscon sysfs /devices/system/cpu/qcom_lpm      u:object_r:ashfall_lpm_sysfs:s0
+genfscon sysfs /devices/system/cpu/bus_dcvs      u:object_r:ashfall_dcvs_sysfs:s0
+# Label only the specific WALT sysctls ashfall-hwd writes so /proc/sys/walt,
+# sched_busy_hyst_ns and sched_ravg_window_nr_ticks keep their default `proc`
+# label for vendor_hal_perf_default (PERFD-SERVER).
+genfscon proc  /sys/walt/sched_long_running_rt_task_ms u:object_r:ashfall_walt_proc:s0
+genfscon proc  /sys/walt/sched_upmigrate               u:object_r:ashfall_walt_proc:s0
+genfscon proc  /sys/walt/sched_downmigrate             u:object_r:ashfall_walt_proc:s0
+genfscon proc  /sys/walt/sched_group_upmigrate         u:object_r:ashfall_walt_proc:s0
+genfscon proc  /sys/walt/sched_group_downmigrate       u:object_r:ashfall_walt_proc:s0
+genfscon proc  /sys/walt/sched_walt_rotate_big_tasks   u:object_r:ashfall_walt_proc:s0
+genfscon proc  /sys/walt/sched_coloc_downmigrate_ns    u:object_r:ashfall_walt_proc:s0
+genfscon proc  /sys/walt/sched_boost                   u:object_r:ashfall_walt_proc:s0
+genfscon proc  /sys/walt/input_boost/input_boost_freq  u:object_r:ashfall_walt_proc:s0
+genfscon proc  /sys/walt/input_boost/input_boost_ms    u:object_r:ashfall_walt_proc:s0
+# Stock vendor_sepolicy.cil already declares genfscon for a800000.ssusb/mode
+# (vendor_sysfs_usb_device); repeating it here breaks device-side secilc with
+# a duplicate genfscon. file_contexts + ueventd coldboot restorecon relabels it.
+genfscon sysfs /devices/platform/soc/1d84000.ufshc/spm_lvl u:object_r:ashfall_power_sysfs:s0
+
 # Memory (phase 6, #141): no entry.  The swapfile lives on /data
 # (file_contexts), and zram was removed in wave 3 (issue #156 item 7).
