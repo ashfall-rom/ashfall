@@ -8,18 +8,22 @@ the SoC never reaching a low-power state.
 This page records the measurement harness, the baseline, what was fixed on the
 AshFall side, and what is left (which is mostly vendor/kernel, see #255).
 
-> **Status: FIXED IN SYSTEM IMAGE, PENDING UNPLUGGED `idle-drain.sh` RUN (2026-11-28).**
-> Live root diagnostics on `2f184581` (2026-11-28) found why `s2idle` saved only
-> ~3 mA (150–197 mA screen-off): `/vendor/bin/init.kernel.post_boot.sh` fails
-> to match RP5's `/sys/devices/soc0/soc_id` (`356`), leaving
+> **Status: VERIFIED ON `2f184581` (2026-11-29).**
+> Live root diagnostics on `2f184581` found why `s2idle` saved only ~3 mA
+> (150–197 mA screen-off): `/vendor/bin/init.kernel.post_boot.sh` fails to
+> match RP5's `/sys/devices/soc0/soc_id` (`356`), leaving
 > `/sys/devices/system/cpu/qcom_lpm/parameters/sleep_disabled=1`,
 > `walt/sched_boost=1`, `sched_util_clamp_min_rt_default=1024`, and `bus_dcvs`
-> unconfigured (`silver-c4`/`gold-c4`/`aosd`/`cxsd`/`ddr` sleep blocked, DDR
-> pinned at 1353/1555 MHz). See §6d for the shipped fixes (build
-> `20261128-144605-ashfall_gsi_arm64-userdebug-65f093759a12`). Because
-> `a600000.ssusb` holds an active wakeup source whenever USB is attached, the
-> final unplugged `idle-drain.sh` verification run still needs to be run with
-> the USB cable unplugged over WiFi ADB.
+> unconfigured (`silver-c4`/`gold-c4` sleep blocked, DDR pinned at
+> 1353/1555 MHz), plus `cluster-pd/D0` `PSCI_RET_DENIED` churn, active
+> `a800000.ssusb` host polling, `/dev/ttyHS1` UART hold in `ashfall-rp5-input`,
+> and `wfdhdcp` `ServiceManagement` looping (`WidevineProvisioner`).
+> See §6d for all shipped fixes and unplugged measurements on build
+> `20261129-145931-ashfall_gsi_arm64-userdebug-f376eeb6d9a6` (`f376eeb`):
+> `idle-drain.sh` (20 min, WiFi + Wireless ADB) dropped from `-153.5 mA`
+> (`29.4%` suspended) to **`-93.2 mA` (`70.6%` suspended)**, and unplugged
+> WiFi-off `s2idle` holds **`-45.4 mA` (`~0.95 %/h`)** with zero spurious
+> wakeups.
 
 ## 1. Why the bench number was wrong
 
@@ -369,27 +373,65 @@ why `s2idle` saved only ~3 mA and why the SoC burned ~150–197 mA screen-off:
 **Fixes shipped (`fix/rp5-idle-drain-lpm`):**
 
 * `aosp/vendor/ashfall/rp5/hw/power.{c,h}` + `ashfall_hwd.c` +
-  `sepolicy/{genfs_contexts,ashfall_hwd.te}`: `ashfall-hwd` applies the 5.15
-  Kona post-boot tuning (`qcom_lpm/parameters/sleep_disabled=N`, `walt/*`,
-  `core_ctl/*`, `bus_dcvs/*`) at boot with bounded retry.
+  `sepolicy/{ashfall_hwd.te,file_contexts,genfs_contexts}`: `ashfall-hwd`
+  applies the 5.15 Kona post-boot tuning (`qcom_lpm/parameters/sleep_disabled=N`,
+  `cluster-pd/D0/disable=1` to eliminate `PSCI_RET_DENIED` retry churn,
+  `a800000.ssusb/mode=none`, `1d84000.ufshc/spm_lvl=5`, `walt/*`,
+  `core_ctl/*`, `bus_dcvs/*`) at boot with bounded retry, and `system_server`
+  is granted read access to `ashfall_cpu_sysfs` (`CpuMonitorService` /
+  `batterystats-handler`). Stock `/vendor/etc/selinux/vendor_sepolicy.cil`
+  already declares `genfscon` on `a800000.ssusb/mode`, so `file_contexts` +
+  `ueventd` coldboot `restorecon` handles the `ashfall_power_sysfs` relabel
+  without causing a duplicate-`genfscon` `secilc` boot failure.
+* `aosp/vendor/ashfall/rp5/input/{ashfall_rp5_input.c,input.{c,h}}`: gates
+  the MCU gamepad UART (`/dev/ttyHS1`) on `debug.tracing.screen_state`
+  (closes when `== 1`, reopens on wake).
 * `aosp/vendor/ashfall/rp5/power/ashfall_power.rc` + `power.mk` + `rp5.mk`:
   applies `init`-owned `proc_sched`/`cpuset` settings (`sched_rt_period_us`,
   `sched_rt_runtime_us`, `sched_util_clamp_min_rt_default=0`, `0-3`
-  background cpusets) and stops `wfdhdcphalservice` on `running`/`restarting`.
+  background cpusets), stops `wfdhdcphalservice` on `running`/`restarting`,
+  and sets `ro.config.disable_wfdhdcp=true`.
+* `patches/frameworks/av/0001-mediadrm-skip-disabled-wfdhdcp.patch`: skips
+  the stopped `wfdhdcp` HIDL instance in `DrmUtils` / `CryptoHalHidl` so
+  `MediaDrm` callers (`com.android.rkpdapp` `WidevineProvisioner`) finish
+  instead of blocking indefinitely in `ServiceManagement::getRawServiceInternal()`.
 * `aosp/vendor/ashfall/debloat.mk`: sets `config.disable_cameraservice=true`.
 
-**Verified on `2f184581` (build `20261128-144605-ashfall_gsi_arm64-userdebug-65f093759a12`):**
+**Verified on `2f184581` (build `20261129-145931-ashfall_gsi_arm64-userdebug-f376eeb6d9a6`, `Enforcing`):**
 
-* `sleep_disabled=0`, `silver-c4` (`usage=2452`) and `gold-c4` (`usage=731`,
-  `245`) active immediately on boot; `sched_boost=0`,
-  `sched_util_clamp_min_rt_default=0`, `DDR` scaling down to `200000` kHz.
-* `wfdhdcphalservice=stopped`, `config.disable_cameraservice=true` (no
-  `CameraManagerGlobal` polling), `ipcc_0`/`glink-native-*` idle IRQs `0` over
-  10 s screen-off, and plugged-in screen-off battery draw (`CHG_DISABLE=1`,
-  `USB_ICL=0`, USB PHY still active) dropped from `~124 mA` to `~104 mA`.
+* `sleep_disabled=0`, `cluster-pd/D0/disable=1`, `a800000.ssusb/mode=none`
+  (`ashfall_power_sysfs`), `1d84000.ufshc/spm_lvl=5` at boot (`ashfall_power_sysfs`;
+  note vendor `libstandbyfeature.so` resets `spm_lvl` back to `3` across idle
+  transitions, though the `s2idle` floor differs by only ~0–3 mA),
+  `walt/sched_boost=0`, `DDR/max_freq=1804000`.
+* `ashfall-rp5-input` closes `/dev/ttyHS1` on `KEYCODE_SLEEP`
+  (`debug.tracing.screen_state=1`) and reopens it on `KEYCODE_WAKEUP`.
+* `ro.config.disable_wfdhdcp=true` + `config.disable_cameraservice=true`:
+  `WidevineProvisioner` jobs complete (`Worker result SUCCESS`), zero
+  `wfdhdcp` hangs, zero `CameraManagerGlobal` / `UPDATABLE_CRASHING` churn,
+  and zero `ashfall_*` or `system_server` `ashfall_cpu_sysfs` SELinux denials.
+* **Unplugged idle drain measurements (`2f184581`, screen off):**
+  - **`idle-drain.sh` (20 min, WiFi on + Wireless ADB connected):**
+    `2341.7 -> 2310.4 mAh` (`-31.3 mAh`, **`-93.2 mA` avg**, `-2.98 %/h`,
+    **`70.6%` suspended** / `14m 12s` of `20m 07s`) vs baseline (`-153.5 mA`,
+    `29.4%` suspended, `-5.98 %/h`). Kernel tracing (`wakeup_source_activate` +
+    `irq_handler_entry`) showed the remaining wakes during the Wireless ADB run
+    come from `wlan_wake_irq` (`AdbMulticastLock-comm` + ADB TCP traffic),
+    followed by `timerfd_resume_work` activating `[timerfd]` on every resume.
+  - **Detached WiFi on, `adb_wifi_enabled=0` (5 min via `wake_after`):**
+    `2248.0 -> 2240.9 mAh` (**`-83.8 mA` avg**, `30` suspends in `305 s`,
+    waking every ~3.07 s on LAN `wlan_wake_irq` multicast/RA traffic).
+  - **Detached WiFi off + BT off (`s2idle` floor, 3 min via `wake_after`):**
+    `2238.8 -> 2236.5 mAh` (**`-45.4 mA` avg**, **`~0.95 %/h`** on 4800 mAh,
+    **1 clean `s2idle` entry for the full 181 s**, zero spurious wakeups).
+  - **Hardware floor note:** `qcom_sleep_stats/{aosd,cxsd,ddr}` stay
+    `Count = 0` even with `slpi`/`cdsp` offline because RP5's ABL/TZ enforces
+    `cmd-db` `xo.mol=0x80` / `ddr.mol=0xa0` (~42–46 mA `s2idle` floor).
 * **Caution:** never read `/sys/kernel/debug/sysmon_subsystem_stats/*`,
-  `clk_summary`, or `pm_genpd_summary` on this kernel — all three trigger a
-  kernel panic into Sahara crash-dump mode (`05c6:900e`).
+  `clk_summary`, `pm_genpd_summary`, `a800000.ssusb/enable_l1_suspend`,
+  `2-0038/fts_hw_reset`, `ipc_logging/*/log_cont`, unbounded
+  `/sys/power/wakeup_count`, or `dapm/*`, and never unbind `a800000.ssusb`,
+  `a600000.dwc3`, `2-0038`, or remove PCIe `0000:01:00.0`.
 
 ## 7. adb root on userdebug
 
@@ -409,11 +451,11 @@ that one toggle; without it, §6a is the way to look at suspend on the device.
 
 | criterion (#233) | state |
 |---|---|
-| idle drain in %/h for at least two configurations | one configuration measured (WiFi on, no SIM); `idle-drain.sh` is the harness for the rest |
-| compared with the previous build | `--compare` in the harness; table in §4/§9 |
-| no AshFall daemon wakes the device more than required with the panel off | done in §4 |
+| idle drain in %/h for at least two configurations | measured: WiFi on + Wireless ADB (`-2.98 %/h`, `-93.2 mA`), WiFi on idle (`-83.8 mA`), WiFi + BT off `s2idle` (`-45.4 mA`, `~0.95 %/h`) |
+| compared with the previous build | `--compare` in the harness; baseline `-153.5 mA` (`-5.98 %/h`, `29.4%` suspended) vs `-93.2 mA` (`-2.98 %/h`, `70.6%` suspended) |
+| no AshFall daemon wakes the device more than required with the panel off | done in §4 + `ashfall-rp5-input` UART screen-off gating in §6d |
 | a regression test or a documented harness | `scripts/bench/idle-drain.sh` + this page |
-| name and fix the actual drain | root cause found & fixed in §6d; unplugged `idle-drain.sh` re-measure pending |
+| name and fix the actual drain | root causes fixed & verified on `2f184581` (§6d) |
 
 ## 9. Repro
 
