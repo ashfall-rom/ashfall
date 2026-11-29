@@ -26,8 +26,6 @@ preset.  There is no Apply button: every control writes its property and
 | Edit presets | row | opens the preset editor (`PowerPresetActivity`) |
 | CPU load / GPU load | sliders 0..100 % | starts/levels the `hw/Stress` load (#156 §4) |
 | Stress test | status row | countdown; the row stops the load while it runs |
-| Pin big cores online | switch | `persist.ashfall.perf.pin_big_cores` (`core_ctl/min_cpus` 3/1 vs stock 2/0, #277) |
-| Unlock memory & GPU bus | switch | `persist.ashfall.perf.bus_boost` (`bus_dcvs` 2092/1000 MHz + `bus_split=0`, #277) |
 | Override throttling | switch + danger dialog | `ashfall.perf.throttle_override` (not persistent) |
 | Advanced (hidden) | switch + danger dialog | `persist.ashfall.perf.throttle_override_permanent` |
 | Reset to stock | row | stock caps, `schedutil`, 670 MHz GPU, tuning off, override off, Balanced |
@@ -110,8 +108,9 @@ governor change:
 | Balanced | stock (1804) | stock (2419) | stock (2841) | `schedutil` | 670 |
 | Performance | stock (1804) | stock (2419) | stock (2841) | `performance` | 850 |
 
-The Performance preset also ships with **Keep GPU clocks between bursts** on
-(issue #130): see the editor list below.
+The Performance preset also ships with **Keep GPU clocks between bursts**
+(issue #130), **Pin big cores online**, and **Unlock memory & GPU bus**
+(issue #277) enabled: see the editor list below.
 
 * Stored as JSON in device-protected storage
   (`/data/user_de/0/org.ashfall.parts/shared_prefs/power_presets.xml`, file
@@ -119,14 +118,14 @@ The Performance preset also ships with **Keep GPU clocks between bursts** on
   the first unlock:
 
 ```json
-{"version":2,"seeded":true,"presets":[
+{"version":4,"seeded":true,"presets":[
   {"id":"builtin.low_power","name":"Low power","silver_mhz":1171,"gold_mhz":1478,
    "prime_mhz":1632,"governor":"conservative","gpu_mhz":305,"builtin":true},
   {"id":"builtin.balanced","name":"Balanced","silver_mhz":1804,"gold_mhz":2419,
    "prime_mhz":2841,"governor":"schedutil","gpu_mhz":670,"builtin":true},
   {"id":"builtin.performance","name":"Performance","silver_mhz":1804,
    "gold_mhz":2419,"prime_mhz":2841,"governor":"performance","gpu_mhz":850,
-   "keep_gpu_clocks":true,"builtin":true},
+   "keep_gpu_clocks":true,"pin_big_cores":true,"bus_boost":true,"builtin":true},
   {"id":"user.1a2b3c4d","name":"Custom preset","silver_mhz":1804,...,
    "governor":"schedutil","gpu_mhz":940,"builtin":false}
 ]}
@@ -135,10 +134,15 @@ The Performance preset also ships with **Keep GPU clocks between bursts** on
 * The editor (`PowerPresetActivity`) lists **every** preset, the built-ins
   included, marks the active one and opens each on its own screen (#156 §5):
   * three cap sliders (50 MHz per D-pad press, full range on a touch drag),
-    the governor selector, the GPU selector and the **Keep GPU clocks between
+    the governor selector, the GPU selector, the **Keep GPU clocks between
     bursts** switch (#130: writes `persist.ashfall.perf.gpu_idle_ms` 10000 or
-    0, so the GPU does not drop to 305 MHz and re-ramp inside a short burst);
-    the switch is on for the built-in Performance preset and off otherwise;
+    0, so the GPU does not drop to 305 MHz and re-ramp inside a short burst),
+    the **Pin big cores online** switch (#277: writes
+    `persist.ashfall.perf.pin_big_cores` for `core_ctl/min_cpus` 3/1 vs stock
+    2/0), and the **Unlock memory & GPU bus** switch (#277: writes
+    `persist.ashfall.perf.bus_boost` for DDR/LLCC 2092/1000 MHz + `bus_split=0`
+    vs stock); all three switches are on for the built-in Performance preset
+    and off otherwise;
   * **Apply this preset** writes the caps, the governor, the GPU cap and the
     preset id;
   * **Duplicate** creates an editable copy (`user.` + 8 hex characters);

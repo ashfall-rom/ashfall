@@ -261,7 +261,7 @@ public final class Power {
 
     /**
      * Applies a preset: the caps, the governor, the GPU cap, the GPU idle
-     * timer (#130), then its id.
+     * timer (#130), core pinning and memory/bus boost (#277), then its id.
      */
     public static void apply(PowerPreset preset) {
         if (preset == null) {
@@ -274,6 +274,8 @@ public final class Power {
         setGpuMhz(preset.gpuMhz);
         Perf.setGpuIdleMs(preset.keepGpuClocks
                 ? Perf.GPU_IDLE_PERFORMANCE_MS : 0);
+        setPinBigCores(preset.pinBigCores);
+        setBusBoost(preset.busBoost);
         setPresetId(preset.id);
     }
 

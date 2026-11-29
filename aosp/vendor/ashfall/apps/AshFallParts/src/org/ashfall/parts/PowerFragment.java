@@ -84,8 +84,6 @@ public class PowerFragment extends PreferenceFragmentCompat {
     private SliderPreference mStressCpu;
     private SliderPreference mStressGpu;
     private Preference mStressStatus;
-    private TogglePreference mPinBigCores;
-    private TogglePreference mBusBoost;
     private TogglePreference mThrottle;
     private TogglePreference mPermanent;
     private PreferenceCategory mAdvancedCategory;
@@ -138,7 +136,6 @@ public class PowerFragment extends PreferenceFragmentCompat {
         });
 
         addStressCategory();
-        addTuningCategory();
         addThrottleCategory();
 
         // Always build the hidden category even when it stays hidden, so its
@@ -398,36 +395,6 @@ public class PowerFragment extends PreferenceFragmentCompat {
     }
 
     // ---------------------------------------------------------------------
-    // Hardware tuning (#277)
-    // ---------------------------------------------------------------------
-
-    private void addTuningCategory() {
-        final PreferenceCategory tuning = new PreferenceCategory(requireContext());
-        tuning.setTitle(R.string.power_tuning_category);
-        mScreen.addPreference(tuning);
-
-        mPinBigCores = new TogglePreference(requireContext());
-        mPinBigCores.setKey("power_pin_big_cores");
-        mPinBigCores.setTitle(R.string.power_pin_big_cores_title);
-        mPinBigCores.setSummaryText(getString(R.string.power_pin_big_cores_summary));
-        mPinBigCores.setOnToggleRequestedListener((preference, desired) -> {
-            Power.setPinBigCores(desired);
-            refreshToggles();
-        });
-        tuning.addPreference(mPinBigCores);
-
-        mBusBoost = new TogglePreference(requireContext());
-        mBusBoost.setKey("power_bus_boost");
-        mBusBoost.setTitle(R.string.power_bus_boost_title);
-        mBusBoost.setSummaryText(getString(R.string.power_bus_boost_summary));
-        mBusBoost.setOnToggleRequestedListener((preference, desired) -> {
-            Power.setBusBoost(desired);
-            refreshToggles();
-        });
-        tuning.addPreference(mBusBoost);
-    }
-
-    // ---------------------------------------------------------------------
     // Throttling
     // ---------------------------------------------------------------------
 
@@ -555,12 +522,6 @@ public class PowerFragment extends PreferenceFragmentCompat {
     }
 
     private void refreshToggles() {
-        if (mPinBigCores != null) {
-            mPinBigCores.setChecked(Power.pinBigCores());
-        }
-        if (mBusBoost != null) {
-            mBusBoost.setChecked(Power.busBoost());
-        }
         if (mThrottle == null) {
             return;
         }

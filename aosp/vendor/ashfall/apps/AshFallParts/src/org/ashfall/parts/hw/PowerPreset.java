@@ -50,6 +50,10 @@ public final class PowerPreset {
      * they want the latency.
      */
     public boolean keepGpuClocks;
+    /** Keep all Gold and Prime cores online via core_ctl/min_cpus (#277). */
+    public boolean pinBigCores;
+    /** Unlock DDR/LLCC bus_dcvs caps/floors and disable KGSL bus split (#277). */
+    public boolean busBoost;
     public boolean builtin;
 
     public PowerPreset() {
@@ -63,6 +67,13 @@ public final class PowerPreset {
 
     public static PowerPreset builtin(String id, String name, int silverMhz, int goldMhz,
             int primeMhz, String governor, int gpuMhz, boolean keepGpuClocks) {
+        return builtin(id, name, silverMhz, goldMhz, primeMhz, governor, gpuMhz,
+                keepGpuClocks, false, false);
+    }
+
+    public static PowerPreset builtin(String id, String name, int silverMhz, int goldMhz,
+            int primeMhz, String governor, int gpuMhz, boolean keepGpuClocks,
+            boolean pinBigCores, boolean busBoost) {
         final PowerPreset preset = new PowerPreset(id, name, true);
         preset.silverMhz = silverMhz;
         preset.goldMhz = goldMhz;
@@ -70,6 +81,8 @@ public final class PowerPreset {
         preset.governor = Power.sanitizeGovernor(governor);
         preset.gpuMhz = Power.sanitizePresetGpuMhz(gpuMhz);
         preset.keepGpuClocks = keepGpuClocks;
+        preset.pinBigCores = pinBigCores;
+        preset.busBoost = busBoost;
         return preset;
     }
 
@@ -113,7 +126,9 @@ public final class PowerPreset {
                 && primeMhz >= Power.PRIME_STOCK_MHZ
                 && Power.GOV_SCHEDUTIL.equals(governor)
                 && gpuMhz <= Power.GPU_STOCK_MHZ
-                && !keepGpuClocks;
+                && !keepGpuClocks
+                && !pinBigCores
+                && !busBoost;
     }
 
     /**
@@ -138,6 +153,8 @@ public final class PowerPreset {
         preset.governor = governor;
         preset.gpuMhz = gpuMhz;
         preset.keepGpuClocks = keepGpuClocks;
+        preset.pinBigCores = pinBigCores;
+        preset.busBoost = busBoost;
         return preset;
     }
 
@@ -151,6 +168,8 @@ public final class PowerPreset {
         object.put("governor", governor);
         object.put("gpu_mhz", gpuMhz);
         object.put("keep_gpu_clocks", keepGpuClocks);
+        object.put("pin_big_cores", pinBigCores);
+        object.put("bus_boost", busBoost);
         object.put("builtin", builtin);
         return object;
     }
@@ -166,6 +185,8 @@ public final class PowerPreset {
                 object.optString("governor", Power.GOV_SCHEDUTIL));
         preset.gpuMhz = object.optInt("gpu_mhz", Power.GPU_STOCK_MHZ);
         preset.keepGpuClocks = object.optBoolean("keep_gpu_clocks", false);
+        preset.pinBigCores = object.optBoolean("pin_big_cores", false);
+        preset.busBoost = object.optBoolean("bus_boost", false);
         preset.builtin = object.optBoolean("builtin", false);
         preset.sanitize();
         return preset;

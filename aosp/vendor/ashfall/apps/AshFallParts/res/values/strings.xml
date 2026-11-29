@@ -357,7 +357,6 @@
     <string name="power_gpu_confirm_title">Run the GPU at 1000 MHz?</string>
     <string name="power_gpu_confirm_body">1000 MHz is above Qualcomm\'s stock clocks and unstable on some units. It raises the GPU voltage and needs the fan. Choose 940 MHz if the device gets unstable or too hot.</string>
     <string name="power_gpu_confirm_enable">Use 1000 MHz</string>
-    <string name="power_tuning_category">Performance tuning</string>
     <string name="power_pin_big_cores_title">Pin big cores online</string>
     <string name="power_pin_big_cores_summary">Keep all Gold cores and the Prime core online to avoid hotplug latency</string>
     <string name="power_bus_boost_title">Unlock memory &amp; GPU bus</string>
