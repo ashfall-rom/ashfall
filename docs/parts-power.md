@@ -12,10 +12,10 @@ by the daemon.
 The page is one `PreferenceFragmentCompat` (`PowerFragment`) in the existing
 page shell (`PowerActivity` extends `PartsActivity`), so it has the same
 collapsing toolbar, insets, day/night and pure-black behaviour as every other
-AshFall page.  The preset editor is a second shell activity
-(`PowerPresetActivity`) that hosts a preset list and one editor screen per
-preset.  There is no Apply button: every control writes its property and
-`ashfall-hwd` applies it within one tick.
+AshFall page.  The preset editor uses two shell activities:
+`PowerPresetActivity` for the preset list and `PowerPresetEditActivity` for each
+preset's editor screen.  There is no Apply button: every control writes its
+property and `ashfall-hwd` applies it within one tick.
 
 ## 1. Page
 
@@ -131,8 +131,9 @@ The Performance preset also ships with **Keep GPU clocks between bursts**
 ]}
 ```
 
-* The editor (`PowerPresetActivity`) lists **every** preset, the built-ins
-  included, marks the active one and opens each on its own screen (#156 §5):
+* The editor (`PowerPresetActivity` -> `PowerPresetEditActivity`) lists
+  **every** preset, the built-ins included, marks the active one and opens each
+  on its own screen (#156 §5):
   * three cap sliders (50 MHz per D-pad press, full range on a touch drag),
     the governor selector, the GPU selector, the **Keep GPU clocks between
     bursts** switch (#130: writes `persist.ashfall.perf.gpu_idle_ms` 10000 or
