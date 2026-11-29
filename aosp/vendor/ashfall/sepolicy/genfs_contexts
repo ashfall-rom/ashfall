@@ -81,7 +81,9 @@ genfscon proc  /sys/walt/sched_coloc_downmigrate_ns    u:object_r:ashfall_walt_p
 genfscon proc  /sys/walt/sched_boost                   u:object_r:ashfall_walt_proc:s0
 genfscon proc  /sys/walt/input_boost/input_boost_freq  u:object_r:ashfall_walt_proc:s0
 genfscon proc  /sys/walt/input_boost/input_boost_ms    u:object_r:ashfall_walt_proc:s0
-genfscon sysfs /devices/platform/soc/a800000.ssusb/mode    u:object_r:ashfall_power_sysfs:s0
+# Stock vendor_sepolicy.cil already declares genfscon for a800000.ssusb/mode
+# (vendor_sysfs_usb_device); repeating it here breaks device-side secilc with
+# a duplicate genfscon. file_contexts + ueventd coldboot restorecon relabels it.
 genfscon sysfs /devices/platform/soc/1d84000.ufshc/spm_lvl u:object_r:ashfall_power_sysfs:s0
 
 # Memory (phase 6, #141): no entry.  The swapfile lives on /data
