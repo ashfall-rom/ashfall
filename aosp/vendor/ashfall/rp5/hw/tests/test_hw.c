@@ -1750,13 +1750,12 @@ static void test_gpu_load(void)
 
 static void test_status_interval(void)
 {
-    /* No live surface visible: the background 2 s tick. */
-    CHECK_EQ(hwd_status_interval_ms(false, false, false), 2000);
-    /* Any live surface (Fan, Power, or Side Overlay) keeps the 500 ms tick. */
-    CHECK_EQ(hwd_status_interval_ms(true, false, false), 500);
-    CHECK_EQ(hwd_status_interval_ms(false, true, false), 500);
-    CHECK_EQ(hwd_status_interval_ms(false, false, true), 500);
-    CHECK_EQ(hwd_status_interval_ms(true, true, true), 500);
+    /* Neither page visible: the background 2 s tick. */
+    CHECK_EQ(hwd_status_interval_ms(false, false), 2000);
+    /* Either page keeps the 500 ms tick, exactly like the Fan page does. */
+    CHECK_EQ(hwd_status_interval_ms(true, false), 500);
+    CHECK_EQ(hwd_status_interval_ms(false, true), 500);
+    CHECK_EQ(hwd_status_interval_ms(true, true), 500);
     CHECK_EQ(STATUS_LIVE_MS, 500);
     CHECK_EQ(STATUS_INTERVAL_MS, 2000);
     /* The idle wait must not be longer than the fast tick. */
@@ -1804,15 +1803,6 @@ static void test_ui_heartbeat(void)
     CHECK_EQ(HWD_UI_HEARTBEAT_MS, 500);
     CHECK_EQ(HWD_UI_HEARTBEAT_TIMEOUT_MS, 1500);
     CHECK(HWD_UI_HEARTBEAT_MS * 3 == HWD_UI_HEARTBEAT_TIMEOUT_MS);
-
-    /* "0" explicitly releases the overlay_live lease immediately. */
-    CHECK(hwd_ui_heartbeat_sample(&beat, "5000", 6000));
-    CHECK(hwd_ui_heartbeat_fresh(&beat, 6000));
-    CHECK(!hwd_ui_heartbeat_sample(&beat, "0", 6100));
-    CHECK(!hwd_ui_heartbeat_fresh(&beat, 6100));
-    /* Re-writing a non-zero token revives it at once. */
-    CHECK(hwd_ui_heartbeat_sample(&beat, "5000", 6200));
-    CHECK(hwd_ui_heartbeat_fresh(&beat, 6200));
 }
 
 /* --- #184: the preview re-arm gate must see the whole curve string -------- */

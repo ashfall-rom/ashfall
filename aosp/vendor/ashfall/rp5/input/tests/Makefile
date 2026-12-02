@@ -14,10 +14,10 @@ LDLIBS += -lm
 
 SRCS = test_input.c ../calib.c ../control.c ../fusion.c ../input.c \
        ../mapping.c ../plat.c ../pointer.c ../session.c ../shadow.c \
-       ../syskey.c ../touchmap.c ../uinput_dev.c
+       ../syskey.c ../uinput_dev.c
 HDRS = ../calib.h ../control.h ../fusion.h ../input.h ../mapping.h \
        ../plat.h ../pointer.h ../session.h ../shadow.h ../syskey.h \
-       ../touchmap.h ../uinput_dev.h
+       ../uinput_dev.h
 
 test_input: $(SRCS) $(HDRS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(SRCS) $(LDLIBS)
@@ -25,9 +25,7 @@ test_input: $(SRCS) $(HDRS)
 check: test_input
 	./test_input
 
-test: check
-
 clean:
 	rm -f test_input
 
-.PHONY: check test clean
+.PHONY: check clean

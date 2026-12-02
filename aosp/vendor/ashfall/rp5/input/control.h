@@ -17,15 +17,7 @@
  *   FUSION REMAP <key> <map>  -> OK | ERR <reason>   (map: 304->305,305->304)
  *   FUSION RUMBLE <key> <pct> -> OK | ERR <reason>   (0..100%)
  *   FUSION RESCAN             -> OK   (fresh /dev/input scan on the next tick)
- *   NOTIFY ON | NOTIFY OFF    -> OK   (receives async EVENT <name> packets)
  *   The fusion grammar is fixed by docs/phase6.md §9.8.
- *   TMAP CLEAR                -> OK
- *   TMAP ADD <wid> <mode> <x> <y> <x2> <y2> <rad> <ms> <pass> <thr> <k1,k2..> -> OK | ERR
- *   TMAP STICK <id> <mode> <cx> <cy> <rad> <dz> <sens> <pass> -> OK | ERR
- *   TMAP COMMIT               -> OK
- *   TMAP OFF                  -> OK
- *   TMAP STATUS               -> OK TMAP <0|1> DEV <0|1> BTNS <n> STICKS <m>
- *   TMAP CAPTURE ON | OFF     -> OK | ERR busy  (streams CAPTURE KEY / STICK)
  *
  * The socket itself is created by init (`socket ashfall_input seqpacket 0660
  * system system`) and inherited as $ANDROID_SOCKET_ashfall_input.  For
@@ -65,19 +57,7 @@ int control_poll(struct control *control, int timeout_ms);
 void control_stream_raw(struct control *control, int64_t now_ms,
                         const struct raw_sample *sample);
 
-/* Send a short async event line (e.g. "EVENT OVERLAY_TOGGLE\n") to clients
- * that subscribed with NOTIFY ON. */
-void control_broadcast(struct control *control, const char *event);
-
 /* True while a client owns GRAB ON: the daemon must not inject into uinput. */
 bool control_grabbed(const struct control *control);
-
-/* True while a client owns TMAP CAPTURE ON. */
-bool control_capturing(const struct control *control);
-
-/* Send a captured key or stick event to the TMAP CAPTURE client. */
-void control_send_capture_key(struct control *control, uint16_t code, int value,
-                              const char *name);
-void control_send_capture_stick(struct control *control, int stick_id);
 
 #endif /* ASHFALL_CONTROL_H */

@@ -21,8 +21,9 @@
 #define PROP_SYSKEY_BACK_LONG "persist.ashfall.pad.btn_back_long"
 
 #define SYSKEY_DEFAULT_HOME "HOME"
+#define SYSKEY_DEFAULT_HOME_LONG "RECENTS"
 #define SYSKEY_DEFAULT_BACK "BACK"
-#define SYSKEY_DEFAULT_LONG "NONE"
+#define SYSKEY_DEFAULT_BACK_LONG "NONE"
 
 #define SYSKEY_LONG_PRESS_MS 450
 #define SYSKEY_TAP_HOLD_MS 24
@@ -35,9 +36,8 @@ enum syskey_button {
 
 enum syskey_kind {
     SYSKEY_NONE = 0,
-    SYSKEY_SYS,     /* emitted on the "AshFall System Keys" device */
-    SYSKEY_PAD,     /* routed to the gamepad/fusion uinput pipeline */
-    SYSKEY_OVERLAY, /* broadcasts OVERLAY_TOGGLE on the control socket */
+    SYSKEY_SYS, /* emitted on the "AshFall System Keys" device */
+    SYSKEY_PAD, /* routed to the gamepad/fusion uinput pipeline */
 };
 
 struct syskey_action {

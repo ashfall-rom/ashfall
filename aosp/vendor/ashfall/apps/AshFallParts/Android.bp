@@ -36,7 +36,6 @@ android_app {
     platform_apis: true,
     certificate: "platform",
     privileged: true,
-    privapp_allowlist: "org.ashfall.parts.xml",
     system_ext_specific: true,
 
     static_libs: [

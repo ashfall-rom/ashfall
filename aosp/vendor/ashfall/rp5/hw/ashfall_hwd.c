@@ -53,7 +53,6 @@ _Static_assert(HWD_VALUE_WATCH_MAX >= FAN_CURVE_MAX_LEN + 1,
 
 #define PROP_UI_FAN_LIVE "ashfall.ui.fan_live"
 #define PROP_UI_POWER_LIVE "ashfall.ui.power_live"
-#define PROP_UI_OVERLAY_LIVE "ashfall.ui.overlay_live"
 #define PROP_UI_FAN_PREVIEW "ashfall.ui.fan_preview_curve"
 #define PROP_UI_LED_OVERRIDE "ashfall.ui.led_override"
 #define PROP_UI_LED_OVERRIDE_LIVE "ashfall.ui.led_override_live"
@@ -845,16 +844,12 @@ int main(void)
     bool led_want_on = false;
     bool fan_live = fan_ui_visible();
     bool power_live = prop_get_bool(PROP_UI_POWER_LIVE, false);
-    bool overlay_live = false;
     struct hwd_ui_heartbeat led_beat = {.token = "",
                                         .seen_ms = 0,
                                         .observed = false};
     struct hwd_ui_heartbeat fan_live_beat = {.token = "",
                                              .seen_ms = 0,
                                              .observed = false};
-    struct hwd_ui_heartbeat overlay_live_beat = {.token = "",
-                                                 .seen_ms = 0,
-                                                 .observed = false};
     struct hwd_value_watch preview_watch = {.value = "", .have = false};
     bool led_expiry_logged = false;
     bool preview_expiry_logged = false;
@@ -911,7 +906,6 @@ int main(void)
          * rewritten by the editor before it is followed again. */
         ui_heartbeat_seed(&led_beat, PROP_UI_LED_OVERRIDE_LIVE);
         ui_heartbeat_seed(&fan_live_beat, PROP_UI_FAN_LIVE);
-        ui_heartbeat_seed(&overlay_live_beat, PROP_UI_OVERLAY_LIVE);
         if (prop_get_str(PROP_UI_FAN_PREVIEW, preview, sizeof(preview)) <= 0)
             preview[0] = '\0';
         /* The re-arm gate compares the whole curve, not a heartbeat token. */
@@ -933,7 +927,7 @@ int main(void)
     fan_control_tick(&fan, last_temp, now, screen_on);
     next_fan_ms = now + FAN_SAMPLE_MS;
     publish_status(&fan, last_temp, &status, &next_status_ms, now,
-                   hwd_status_interval_ms(fan_live, power_live, overlay_live));
+                   hwd_status_interval_ms(fan_live, power_live));
 
     /* Performance override: the non-persistent property wins when present (a
      * service restart in the same boot), otherwise the hidden permanent
@@ -1038,13 +1032,6 @@ int main(void)
          * refresh the daemon has actually observed. */
         ui_heartbeat_sample(&led_beat, PROP_UI_LED_OVERRIDE_LIVE, now);
         ui_heartbeat_sample(&fan_live_beat, PROP_UI_FAN_LIVE, now);
-        {
-            char token[HWD_UI_HEARTBEAT_TOKEN_MAX];
-
-            if (prop_get_str(PROP_UI_OVERLAY_LIVE, token, sizeof(token)) <= 0)
-                token[0] = '\0';
-            hwd_ui_heartbeat_sample(&overlay_live_beat, token, now);
-        }
         {
             char preview[FAN_CURVE_MAX_LEN + 1];
 
@@ -1280,20 +1267,16 @@ int main(void)
 
         /* --- status ------------------------------------------------------
          * One tick for all telemetry (docs/phase6.md §9.3).  The period is
-         * 500 ms while a live page or the side overlay is active
-         * (ashfall.ui.fan_live, ashfall.ui.power_live, ashfall.ui.overlay_live)
-         * and 2 s otherwise; a change of any liveness state reschedules
-         * immediately. */
+         * 500 ms while a live page is visible (ashfall.ui.fan_live from the
+         * Fan page, ashfall.ui.power_live from the Power page) and 2 s
+         * otherwise; a change of either property re-schedules immediately. */
         {
             bool fan = fan_ui_visible();
             bool power = prop_get_bool(PROP_UI_POWER_LIVE, false);
-            bool overlay = hwd_ui_heartbeat_fresh(&overlay_live_beat, now);
 
-            if (fan != fan_live || power != power_live ||
-                overlay != overlay_live) {
+            if (fan != fan_live || power != power_live) {
                 fan_live = fan;
                 power_live = power;
-                overlay_live = overlay;
                 next_status_ms = 0; /* switch 2 s <-> 500 ms immediately */
             }
         }
@@ -1301,8 +1284,7 @@ int main(void)
             if (screen_on) {
                 fan.rpm = fan_read_rpm();
                 publish_status(&fan, last_temp, &status, &next_status_ms, now,
-                               hwd_status_interval_ms(fan_live, power_live,
-                                                      overlay_live));
+                               hwd_status_interval_ms(fan_live, power_live));
                 publish_int(STATUS_PERF_GPU_MHZ, gpu_clock_mhz(),
                             &gpu_clock_cache);
                 publish_int(STATUS_PERF_CPU_LOAD, cpu_load_pct(&cpu_load),

@@ -34,7 +34,14 @@
         <item name="android:colorBackground">@color/settingslib_materialColorSurfaceContainer</item>
         <item name="android:windowBackground">@color/settingslib_materialColorSurfaceContainer</item>
         <!-- Platform SettingsLib dialogs, used by AlertDialog.Builder for the
-             preset editor and the throttling confirmation. -->
-        <item name="android:alertDialogTheme">@style/Theme.DeviceDefault.AlertDialog.SettingsLib.Expressive</item>
+             preset editor, button remapping, and throttling confirmation.
+             Restore clipChildren/clipToPadding so scrolled list rows never
+             paint underneath the dialog title. -->
+        <item name="android:alertDialogTheme">@style/Theme.AshFall.AlertDialog</item>
+    </style>
+
+    <style name="Theme.AshFall.AlertDialog" parent="@style/Theme.DeviceDefault.AlertDialog.SettingsLib.Expressive">
+        <item name="android:clipToPadding">true</item>
+        <item name="android:clipChildren">true</item>
     </style>
 </resources>

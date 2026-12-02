@@ -30,7 +30,6 @@
     <string name="action_recents">Recents (App switcher)</string>
     <string name="action_menu">Menu</string>
     <string name="action_screenshot">Screenshot</string>
-    <string name="action_overlay_toggle">Toggle Side Overlay</string>
     <string name="action_play_pause">Media Play / Pause</string>
     <string name="action_vol_up">Volume Up</string>
     <string name="action_vol_down">Volume Down</string>

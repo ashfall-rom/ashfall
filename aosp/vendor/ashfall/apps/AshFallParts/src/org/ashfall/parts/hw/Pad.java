@@ -39,6 +39,11 @@ public final class Pad {
     public static final String BTN_BACK = "persist.ashfall.pad.btn_back";
     public static final String BTN_BACK_LONG = "persist.ashfall.pad.btn_back_long";
 
+    public static final String DEFAULT_HOME = "HOME";
+    public static final String DEFAULT_HOME_LONG = "RECENTS";
+    public static final String DEFAULT_BACK = "BACK";
+    public static final String DEFAULT_BACK_LONG = "NONE";
+
     /** Global device vibration/haptic strength 0..100%, step 5%, default 60%. */
     public static final String VIBRATOR_STRENGTH = "persist.ashfall.vibrator.strength";
     public static final int DEFAULT_VIBRATOR_STRENGTH = 60;

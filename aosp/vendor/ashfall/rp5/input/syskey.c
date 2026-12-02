@@ -120,8 +120,6 @@ bool syskey_parse_action(const char *text, struct syskey_action *out)
         {"ENTER", SYSKEY_SYS, KEY_ENTER},
         {"SPACE", SYSKEY_SYS, KEY_SPACE},
         {"TAB", SYSKEY_SYS, KEY_TAB},
-        {"OVERLAY", SYSKEY_OVERLAY, 0},
-        {"OVERLAY_TOGGLE", SYSKEY_OVERLAY, 0},
         {"PAD_MODE", SYSKEY_PAD, BTN_MODE},
         {"PAD_START", SYSKEY_PAD, BTN_START},
         {"PAD_SELECT", SYSKEY_PAD, BTN_SELECT},
@@ -169,12 +167,14 @@ void syskey_defaults(struct syskey_state *st)
     memset(st, 0, sizeof(*st));
     st->slots[SYSKEY_BTN_HOME].short_act.kind = SYSKEY_SYS;
     st->slots[SYSKEY_BTN_HOME].short_act.code = KEY_HOMEPAGE;
+    st->slots[SYSKEY_BTN_HOME].long_act.kind = SYSKEY_SYS;
+    st->slots[SYSKEY_BTN_HOME].long_act.code = KEY_APPSELECT;
     snprintf(st->slots[SYSKEY_BTN_HOME].short_text,
              sizeof(st->slots[SYSKEY_BTN_HOME].short_text), "%s",
              SYSKEY_DEFAULT_HOME);
     snprintf(st->slots[SYSKEY_BTN_HOME].long_text,
              sizeof(st->slots[SYSKEY_BTN_HOME].long_text), "%s",
-             SYSKEY_DEFAULT_LONG);
+             SYSKEY_DEFAULT_HOME_LONG);
 
     st->slots[SYSKEY_BTN_BACK].short_act.kind = SYSKEY_SYS;
     st->slots[SYSKEY_BTN_BACK].short_act.code = KEY_BACK;
@@ -183,7 +183,7 @@ void syskey_defaults(struct syskey_state *st)
              SYSKEY_DEFAULT_BACK);
     snprintf(st->slots[SYSKEY_BTN_BACK].long_text,
              sizeof(st->slots[SYSKEY_BTN_BACK].long_text), "%s",
-             SYSKEY_DEFAULT_LONG);
+             SYSKEY_DEFAULT_BACK_LONG);
 }
 
 static void emit_safe(syskey_emit_fn emit, void *ctx,
@@ -245,11 +245,11 @@ void syskey_read_props(struct syskey_state *st, syskey_emit_fn emit, void *ctx)
     load_prop(&st->slots[SYSKEY_BTN_HOME], PROP_SYSKEY_HOME,
               SYSKEY_DEFAULT_HOME, false, emit, ctx);
     load_prop(&st->slots[SYSKEY_BTN_HOME], PROP_SYSKEY_HOME_LONG,
-              SYSKEY_DEFAULT_LONG, true, emit, ctx);
+              SYSKEY_DEFAULT_HOME_LONG, true, emit, ctx);
     load_prop(&st->slots[SYSKEY_BTN_BACK], PROP_SYSKEY_BACK,
               SYSKEY_DEFAULT_BACK, false, emit, ctx);
     load_prop(&st->slots[SYSKEY_BTN_BACK], PROP_SYSKEY_BACK_LONG,
-              SYSKEY_DEFAULT_LONG, true, emit, ctx);
+              SYSKEY_DEFAULT_BACK_LONG, true, emit, ctx);
 }
 
 static void update_slot(struct syskey_slot *slot, bool down, int64_t now_ms,

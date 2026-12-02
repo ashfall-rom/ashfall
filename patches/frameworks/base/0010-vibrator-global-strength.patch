@@ -1,4 +1,4 @@
-From 4907e1c8d0fb3cef0cf84f2ce465c8db20b6ec2d Mon Sep 17 00:00:00 2001
+From ee3f62fb3cdcabb8ec4f80fbbbe3b462f98bf9f9 Mon Sep 17 00:00:00 2001
 From: T3Code <t3code-bot@users.noreply.github.com>
 Date: Wed, 2 Dec 2026 17:23:39 +0100
 Subject: [PATCH] vibrator: support global strength scaling via
@@ -6,23 +6,25 @@ Subject: [PATCH] vibrator: support global strength scaling via
 
 Change-Id: I57c33041fd26a3f548cb43a0b033f277ddd58b1e
 ---
- .../vibrator/PerformPrebakedVibratorStep.java | 18 ++++++
+ .../vibrator/PerformPrebakedVibratorStep.java | 20 +++++++
  .../server/vibrator/VibrationScaler.java      | 57 ++++++++++++++++++-
  .../vibrator/VibratorManagerService.java      |  3 +
- 3 files changed, 77 insertions(+), 1 deletion(-)
+ 3 files changed, 79 insertions(+), 1 deletion(-)
 
 diff --git a/services/core/java/com/android/server/vibrator/PerformPrebakedVibratorStep.java b/services/core/java/com/android/server/vibrator/PerformPrebakedVibratorStep.java
-index 04c27b071..6bcf9476e 100644
+index 04c27b071..c8462cfbc 100644
 --- a/services/core/java/com/android/server/vibrator/PerformPrebakedVibratorStep.java
 +++ b/services/core/java/com/android/server/vibrator/PerformPrebakedVibratorStep.java
-@@ -63,6 +63,24 @@ final class PerformPrebakedVibratorStep extends AbstractComposedVibratorStep {
+@@ -63,6 +63,26 @@ final class PerformPrebakedVibratorStep extends AbstractComposedVibratorStep {
                          + vibrator.getInfo().getId());
              }
  
 +            float globalScale = VibrationScaler.getGlobalStrengthScale();
 +            if (globalScale < 1f && vibrator.getInfo().hasAmplitudeControl()) {
 +                VibrationEffect scaledFallback = getVibration().getFallback(prebaked.getEffectId());
-+                if (!(scaledFallback instanceof VibrationEffect.Composed)) {
++                if (scaledFallback instanceof VibrationEffect.Composed) {
++                    scaledFallback = scaledFallback.applyAdaptiveScale(globalScale);
++                } else {
 +                    scaledFallback = VibrationScaler.createScaledPrebakedFallback(
 +                            prebaked, globalScale);
 +                }
@@ -41,7 +43,7 @@ index 04c27b071..6bcf9476e 100644
              long vibratorOnResult = vibrator.on(getVibration().id, stepId, prebaked);
              handleVibratorOnResult(vibratorOnResult);
 diff --git a/services/core/java/com/android/server/vibrator/VibrationScaler.java b/services/core/java/com/android/server/vibrator/VibrationScaler.java
-index c6efe4340..0e7ca419a 100644
+index c6efe4340..da58016f0 100644
 --- a/services/core/java/com/android/server/vibrator/VibrationScaler.java
 +++ b/services/core/java/com/android/server/vibrator/VibrationScaler.java
 @@ -17,18 +17,24 @@
@@ -109,22 +111,22 @@ index c6efe4340..0e7ca419a 100644
 +            case VibrationEffect.EFFECT_TICK:
 +            case VibrationEffect.EFFECT_TEXTURE_TICK:
 +                segments.add(new StepSegment(
-+                        Math.max(MIN_AUDIBLE_AMPLITUDE, 0.45f * clamped), 10));
++                        Math.max(MIN_AUDIBLE_AMPLITUDE, 0.55f * clamped), 14));
 +                break;
 +            case VibrationEffect.EFFECT_CLICK:
 +            case VibrationEffect.EFFECT_POP:
 +                segments.add(new StepSegment(
-+                        Math.max(MIN_AUDIBLE_AMPLITUDE, 0.75f * clamped), 16));
++                        Math.max(MIN_AUDIBLE_AMPLITUDE, 0.85f * clamped), 24));
 +                break;
 +            case VibrationEffect.EFFECT_HEAVY_CLICK:
 +            case VibrationEffect.EFFECT_THUD:
-+                segments.add(new StepSegment(clamped, 24));
++                segments.add(new StepSegment(clamped, 32));
 +                break;
 +            case VibrationEffect.EFFECT_DOUBLE_CLICK: {
-+                float amp = Math.max(MIN_AUDIBLE_AMPLITUDE, 0.75f * clamped);
-+                segments.add(new StepSegment(amp, 16));
++                float amp = Math.max(MIN_AUDIBLE_AMPLITUDE, 0.85f * clamped);
++                segments.add(new StepSegment(amp, 24));
 +                segments.add(new StepSegment(0f, 50));
-+                segments.add(new StepSegment(amp, 16));
++                segments.add(new StepSegment(amp, 24));
 +                break;
 +            }
 +            default:

@@ -23,6 +23,7 @@ import android.hardware.input.InputManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.text.InputType;
@@ -31,6 +32,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ListView;
 import android.widget.Toast;
 
 import androidx.fragment.app.Fragment;
@@ -379,15 +381,16 @@ public class ControllerActivity extends PartsActivity {
             // moment before the first status arrives.
             final String current = pad.layout != null
                     ? pad.layout : FusionClient.layoutFor(pad.key);
-            new AlertDialog.Builder(requireContext())
+            final AlertDialog dialog = new AlertDialog.Builder(requireContext())
                     .setTitle(pad.name)
                     .setSingleChoiceItems(labels, FusionClient.modeIndex(current),
-                            (dialog, which) -> {
-                                dialog.dismiss();
+                            (d, which) -> {
+                                d.dismiss();
                                 applyLayout(pad, FusionClient.MODES[which]);
                             })
                     .setNegativeButton(R.string.cancel, null)
-                    .show();
+                    .create();
+            showClippedListDialog(dialog);
         }
 
         private void applyLayout(FusionClient.Pad pad, String mode) {
@@ -552,7 +555,7 @@ public class ControllerActivity extends PartsActivity {
 
         private static final String[] ACTION_VALUES = {
                 "NONE", "HOME", "BACK", "RECENTS", "MENU", "SCREENSHOT",
-                "OVERLAY_TOGGLE", "PLAY_PAUSE", "VOL_UP", "VOL_DOWN", "MUTE",
+                "PLAY_PAUSE", "VOL_UP", "VOL_DOWN", "MUTE",
                 "SEARCH", "ASSIST", "PAD_MODE", "PAD_START", "PAD_SELECT",
                 "PAD_L3", "PAD_R3",
         };
@@ -564,7 +567,6 @@ public class ControllerActivity extends PartsActivity {
                 R.string.action_recents,
                 R.string.action_menu,
                 R.string.action_screenshot,
-                R.string.action_overlay_toggle,
                 R.string.action_play_pause,
                 R.string.action_vol_up,
                 R.string.action_vol_down,
@@ -584,13 +586,13 @@ public class ControllerActivity extends PartsActivity {
             screen.addPreference(actions);
 
             mActionHomeShort = newActionRow(actions, "btn_home_short",
-                    R.string.controller_btn_home_short, Pad.BTN_HOME, "HOME");
+                    R.string.controller_btn_home_short, Pad.BTN_HOME, Pad.DEFAULT_HOME);
             mActionHomeLong = newActionRow(actions, "btn_home_long",
-                    R.string.controller_btn_home_long, Pad.BTN_HOME_LONG, "NONE");
+                    R.string.controller_btn_home_long, Pad.BTN_HOME_LONG, Pad.DEFAULT_HOME_LONG);
             mActionBackShort = newActionRow(actions, "btn_back_short",
-                    R.string.controller_btn_back_short, Pad.BTN_BACK, "BACK");
+                    R.string.controller_btn_back_short, Pad.BTN_BACK, Pad.DEFAULT_BACK);
             mActionBackLong = newActionRow(actions, "btn_back_long",
-                    R.string.controller_btn_back_long, Pad.BTN_BACK_LONG, "NONE");
+                    R.string.controller_btn_back_long, Pad.BTN_BACK_LONG, Pad.DEFAULT_BACK_LONG);
             refreshActionSummaries();
         }
 
@@ -610,16 +612,20 @@ public class ControllerActivity extends PartsActivity {
 
         private void refreshActionSummaries() {
             if (mActionHomeShort != null) {
-                mActionHomeShort.setSummary(actionLabel(Pad.buttonAction(Pad.BTN_HOME, "HOME")));
+                mActionHomeShort.setSummary(actionLabel(
+                        Pad.buttonAction(Pad.BTN_HOME, Pad.DEFAULT_HOME)));
             }
             if (mActionHomeLong != null) {
-                mActionHomeLong.setSummary(actionLabel(Pad.buttonAction(Pad.BTN_HOME_LONG, "NONE")));
+                mActionHomeLong.setSummary(actionLabel(
+                        Pad.buttonAction(Pad.BTN_HOME_LONG, Pad.DEFAULT_HOME_LONG)));
             }
             if (mActionBackShort != null) {
-                mActionBackShort.setSummary(actionLabel(Pad.buttonAction(Pad.BTN_BACK, "BACK")));
+                mActionBackShort.setSummary(actionLabel(
+                        Pad.buttonAction(Pad.BTN_BACK, Pad.DEFAULT_BACK)));
             }
             if (mActionBackLong != null) {
-                mActionBackLong.setSummary(actionLabel(Pad.buttonAction(Pad.BTN_BACK_LONG, "NONE")));
+                mActionBackLong.setSummary(actionLabel(
+                        Pad.buttonAction(Pad.BTN_BACK_LONG, Pad.DEFAULT_BACK_LONG)));
             }
         }
 
@@ -644,10 +650,10 @@ public class ControllerActivity extends PartsActivity {
             }
             labels[labels.length - 1] = getString(R.string.action_custom);
 
-            new AlertDialog.Builder(requireContext())
+            final AlertDialog dialog = new AlertDialog.Builder(requireContext())
                     .setTitle(titleRes)
-                    .setSingleChoiceItems(labels, checked, (dialog, which) -> {
-                        dialog.dismiss();
+                    .setSingleChoiceItems(labels, checked, (d, which) -> {
+                        d.dismiss();
                         if (which == labels.length - 1) {
                             showCustomActionDialog(prop, current);
                         } else {
@@ -656,7 +662,23 @@ public class ControllerActivity extends PartsActivity {
                         }
                     })
                     .setNegativeButton(R.string.cancel, null)
-                    .show();
+                    .create();
+            showClippedListDialog(dialog);
+        }
+
+        private static void showClippedListDialog(AlertDialog dialog) {
+            dialog.show();
+            final ListView list = dialog.getListView();
+            if (list == null) {
+                return;
+            }
+            list.setClipToPadding(true);
+            list.setClipChildren(true);
+            if (list.getParent() instanceof ViewGroup) {
+                final ViewGroup parent = (ViewGroup) list.getParent();
+                parent.setClipChildren(true);
+                parent.setClipToPadding(true);
+            }
         }
 
         private void showCustomActionDialog(String prop, String current) {
@@ -791,7 +813,10 @@ public class ControllerActivity extends PartsActivity {
             }
             final Vibrator vibrator = ctx.getSystemService(Vibrator.class);
             if (vibrator != null && vibrator.hasVibrator()) {
-                vibrator.vibrate(VibrationEffect.createOneShot(24, VibrationEffect.DEFAULT_AMPLITUDE));
+                final VibrationAttributes attrs = new VibrationAttributes.Builder()
+                        .setUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK)
+                        .build();
+                vibrator.vibrate(VibrationEffect.createOneShot(60, 255), attrs);
             }
         }
 
