@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AshFall Bus Boost icon (clean-room): dual high-speed data bus lanes.
+     24dp, single colour, tinted by the consumer. 960 viewport; 80 = 2dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960"
+    android:tint="?android:attr/colorControlNormal">
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="80"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M180.00,300.00L780.00,300.00M660.00,180.00L780.00,300.00L660.00,420.00" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="80"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M780.00,660.00L180.00,660.00M300.00,540.00L180.00,660.00L300.00,780.00" />
+</vector>

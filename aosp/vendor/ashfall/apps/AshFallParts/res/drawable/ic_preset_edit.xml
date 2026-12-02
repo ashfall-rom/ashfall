@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AshFall Preset Edit icon (clean-room): diagonal pencil.
+     24dp, single colour, tinted by the consumer. 960 viewport; 80 = 2dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960"
+    android:tint="?android:attr/colorControlNormal">
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="80"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M180.00,780.00L220.00,590.00L650.00,160.00C673.43,136.57 711.42,136.57 734.85,160.00L800.00,225.15C823.43,248.58 823.43,286.57 800.00,310.00L370.00,740.00Z" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="80"
+        android:strokeLineCap="round"
+        android:pathData="M560.00,250.00L710.00,400.00" />
+</vector>

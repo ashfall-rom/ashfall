@@ -36,4 +36,8 @@
     <dimen name="dialog_corner">28dp</dimen>
     <dimen name="curve_height">260dp</dimen>
     <dimen name="tester_height">420dp</dimen>
+    <dimen name="preset_icon_size">24dp</dimen>
+    <dimen name="preset_icon_slot_width">40dp</dimen>
+    <dimen name="preset_badge_radius">100dp</dimen>
+    <dimen name="preset_overview_corner">20dp</dimen>
 </resources>

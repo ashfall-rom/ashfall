@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AshFall Preset Mode icon (clean-room): circular selector dial.
+     24dp, single colour, tinted by the consumer. 960 viewport; 80 = 2dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960"
+    android:tint="?android:attr/colorControlNormal">
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="80"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M160.00,480.00A320.00,320.00 0 1,1 800.00,480.00A320.00,320.00 0 1,1 160.00,480.00Z" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="80"
+        android:strokeLineCap="round"
+        android:pathData="M480.00,480.00L640.00,320.00" />
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M420.00,480.00A60.00,60.00 0 1,0 540.00,480.00A60.00,60.00 0 1,0 420.00,480.00Z" />
+</vector>

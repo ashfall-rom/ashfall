@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AshFall CPU Prime icon (clean-room): processor package with inner bolt.
+     24dp, single colour, tinted by the consumer. 960 viewport; 80 = 2dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960"
+    android:tint="?android:attr/colorControlNormal">
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="80"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M260.00,260.00L700.00,260.00L700.00,700.00L260.00,700.00Z" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="80"
+        android:strokeLineCap="round"
+        android:pathData="M480.00,120.00L480.00,260.00M480.00,700.00L480.00,840.00M120.00,480.00L260.00,480.00M700.00,480.00L840.00,480.00" />
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M515.00,340.00L390.00,500.00L475.00,500.00L445.00,620.00L570.00,460.00L485.00,460.00Z" />
+</vector>

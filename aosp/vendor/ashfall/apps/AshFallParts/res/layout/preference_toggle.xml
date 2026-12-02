@@ -1,10 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Normal switch row.  The whole row toggles, so A works; the framework
-     Switch is not focusable or clickable itself. -->
+<!-- Normal switch row with optional start icon.  The whole row toggles, so A
+     works; the framework Switch is not focusable or clickable itself. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     style="@style/AshFallPreferenceRow"
     android:gravity="center_vertical"
     android:orientation="horizontal">
+
+    <FrameLayout
+        android:id="@+id/toggle_icon_frame"
+        android:layout_width="@dimen/preset_icon_slot_width"
+        android:layout_height="@dimen/preset_icon_slot_width"
+        android:layout_marginEnd="12dp"
+        android:focusable="false"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/toggle_icon"
+            android:layout_width="@dimen/preset_icon_size"
+            android:layout_height="@dimen/preset_icon_size"
+            android:layout_gravity="center"
+            android:contentDescription="@null"
+            android:focusable="false"
+            android:scaleType="centerInside"
+            android:tint="?android:attr/colorControlNormal" />
+    </FrameLayout>
 
     <LinearLayout
         android:layout_width="0dp"

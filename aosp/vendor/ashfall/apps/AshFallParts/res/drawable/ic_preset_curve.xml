@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AshFall Preset Curve icon (clean-room): plotted temperature-to-fan curve.
+     24dp, single colour, tinted by the consumer. 960 viewport; 80 = 2dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960"
+    android:tint="?android:attr/colorControlNormal">
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="80"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M160.00,160.00L160.00,800.00L800.00,800.00" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="80"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M280.00,640.00L500.00,480.00L760.00,240.00" />
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M215.00,640.00A65.00,65.00 0 1,0 345.00,640.00A65.00,65.00 0 1,0 215.00,640.00Z" />
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M435.00,480.00A65.00,65.00 0 1,0 565.00,480.00A65.00,65.00 0 1,0 435.00,480.00Z" />
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M695.00,240.00A65.00,65.00 0 1,0 825.00,240.00A65.00,65.00 0 1,0 695.00,240.00Z" />
+</vector>

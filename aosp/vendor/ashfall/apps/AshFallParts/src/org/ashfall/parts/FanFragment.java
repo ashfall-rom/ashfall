@@ -121,7 +121,7 @@ public class FanFragment extends PreferenceFragmentCompat {
         mEditRow.setKey("edit_presets");
         mEditRow.setTitle(R.string.fan_preset_edit_title);
         mEditRow.setSummary(R.string.fan_preset_edit_summary);
-        mEditRow.setIcon(R.drawable.ic_ashfall_fan);
+        mEditRow.setIcon(R.drawable.ic_preset_edit);
         mEditRow.setOnPreferenceClickListener(preference -> {
             startActivity(new Intent(requireContext(), PresetActivity.class));
             return true;
@@ -130,7 +130,7 @@ public class FanFragment extends PreferenceFragmentCompat {
         mCurveRow = new Preference(requireContext());
         mCurveRow.setKey("edit_curve");
         mCurveRow.setTitle(R.string.fan_curve_title);
-        mCurveRow.setIcon(R.drawable.ic_ashfall_fan);
+        mCurveRow.setIcon(R.drawable.ic_preset_curve);
         mCurveRow.setOnPreferenceClickListener(preference -> {
             final Preset target = curveTarget();
             final Intent intent = new Intent(requireContext(), CurveActivity.class);
@@ -366,6 +366,7 @@ public class FanFragment extends PreferenceFragmentCompat {
                 final PresetPreference preference = new PresetPreference(requireContext(), preset);
                 preference.setTitle(Ui.presetName(requireContext(), preset));
                 preference.setSummary(Ui.presetModeSummary(requireContext(), preset));
+                preference.setIcon(Ui.fanPresetIcon(preset));
                 preference.setChecked(preset.id.equals(activeId));
                 preference.setOnPreferenceClickListener(p -> {
                     activate(preset);

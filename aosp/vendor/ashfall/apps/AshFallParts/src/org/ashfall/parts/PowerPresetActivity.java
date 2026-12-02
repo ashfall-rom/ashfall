@@ -34,6 +34,8 @@ import androidx.preference.PreferenceViewHolder;
 import org.ashfall.parts.hw.Power;
 import org.ashfall.parts.hw.PowerPreset;
 import org.ashfall.parts.hw.PowerPresetStore;
+import org.ashfall.parts.ui.PresetListRowPreference;
+import org.ashfall.parts.ui.PresetOverviewPreference;
 import org.ashfall.parts.ui.SliderPreference;
 import org.ashfall.parts.ui.TogglePreference;
 import org.ashfall.parts.ui.Ui;
@@ -76,13 +78,13 @@ public class PowerPresetActivity extends PartsActivity {
     // Preset list
     // ---------------------------------------------------------------------
 
-    /** Every preset, the active one checked; a tap opens it for editing. */
+    /** Every preset, the active one marked; a tap opens it for editing. */
     public static class PresetListFragment extends PreferenceFragmentCompat {
 
         private PowerPresetStore mStore;
-        private PreferenceCategory mCategory;
-        private Preference mAddRow;
-        private Preference mResetRow;
+        private PreferenceCategory mPresetsCategory;
+        private PreferenceCategory mManageCategory;
+        private boolean mFirstResume = true;
 
         @Override
         public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
@@ -90,28 +92,39 @@ public class PowerPresetActivity extends PartsActivity {
             final PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(
                     requireContext());
 
-            mCategory = new PreferenceCategory(requireContext());
-            mCategory.setTitle(R.string.power_editor_list_title);
-            screen.addPreference(mCategory);
+            mPresetsCategory = new PreferenceCategory(requireContext());
+            mPresetsCategory.setKey("power_presets_list");
+            mPresetsCategory.setTitle(R.string.preset_list_category);
+            mPresetsCategory.setIconSpaceReserved(false);
+            screen.addPreference(mPresetsCategory);
 
-            mAddRow = new Preference(requireContext());
-            mAddRow.setKey("power_preset_add");
-            mAddRow.setTitle(R.string.power_editor_add_title);
-            mAddRow.setSummary(R.string.power_editor_add_summary);
-            mAddRow.setIcon(R.drawable.ic_ashfall_power);
-            mAddRow.setOnPreferenceClickListener(preference -> {
+            mManageCategory = new PreferenceCategory(requireContext());
+            mManageCategory.setKey("power_presets_manage");
+            mManageCategory.setTitle(R.string.preset_manage_category);
+            mManageCategory.setIconSpaceReserved(false);
+            screen.addPreference(mManageCategory);
+
+            final Preference addRow = new Preference(requireContext());
+            addRow.setKey("power_preset_add");
+            addRow.setTitle(R.string.power_editor_add_title);
+            addRow.setSummary(R.string.power_editor_add_summary);
+            addRow.setIconSpaceReserved(false);
+            addRow.setOnPreferenceClickListener(preference -> {
                 addPreset();
                 return true;
             });
+            mManageCategory.addPreference(addRow);
 
-            mResetRow = new Preference(requireContext());
-            mResetRow.setKey("power_preset_reset_all");
-            mResetRow.setTitle(R.string.power_editor_reset_title);
-            mResetRow.setSummary(R.string.power_editor_reset_summary);
-            mResetRow.setOnPreferenceClickListener(preference -> {
+            final Preference resetRow = new Preference(requireContext());
+            resetRow.setKey("power_preset_reset_all");
+            resetRow.setTitle(R.string.power_editor_reset_title);
+            resetRow.setSummary(R.string.power_editor_reset_summary);
+            resetRow.setIconSpaceReserved(false);
+            resetRow.setOnPreferenceClickListener(preference -> {
                 confirmResetAll();
                 return true;
             });
+            mManageCategory.addPreference(resetRow);
 
             // Build the dynamic rows before the screen is attached.
             rebuild();
@@ -119,42 +132,51 @@ public class PowerPresetActivity extends PartsActivity {
         }
 
         @Override
+        public void onViewCreated(View view, Bundle savedInstanceState) {
+            super.onViewCreated(view, savedInstanceState);
+            Ui.extendDpadFocusRange(getListView());
+        }
+
+        @Override
         public void onResume() {
             super.onResume();
             ((PowerPresetActivity) requireActivity()).setTitle(R.string.power_editor_title);
-            // Returning from the editor: rebuild after the current layout pass.
-            if (getListView() != null) {
+            if (mFirstResume) {
+                mFirstResume = false;
+            } else if (getListView() != null) {
+                // Returning from the editor: rebuild after the current layout pass.
                 getListView().post(this::rebuild);
             }
         }
 
         private void rebuild() {
-            if (mCategory == null) {
+            if (mPresetsCategory == null) {
                 return;
             }
             final PowerPreset active = Power.activePreset(mStore);
             final String activeId = active == null ? null : active.id;
-            mCategory.removeAll();
+            mPresetsCategory.removeAll();
             for (PowerPreset preset : mStore.all()) {
-                final Preference row = new Preference(requireContext());
+                final PresetListRowPreference row = new PresetListRowPreference(requireContext());
                 row.setKey("power_editor_preset_" + preset.id);
                 row.setTitle(preset.displayName(requireContext()));
-                String summary = preset.summary(requireContext());
-                if (preset.id.equals(activeId)) {
-                    summary = getString(R.string.power_editor_active_note) + "\n" + summary;
-                }
-                row.setSummary(summary);
+                row.setStatus(preset.builtin, preset.id.equals(activeId));
+                row.setSpecs(
+                        getString(R.string.preset_spec_cpu),
+                        getString(R.string.preset_power_caps_value,
+                                preset.silverMhz, preset.goldMhz, preset.primeMhz),
+                        getString(R.string.preset_spec_gpu),
+                        getString(R.string.preset_power_gpu_value, preset.gpuMhz),
+                        getString(R.string.preset_spec_governor),
+                        Power.sanitizeGovernor(preset.governor),
+                        getString(R.string.preset_spec_tuning),
+                        Ui.powerBoostFlagsSummary(requireContext(), preset));
                 row.setOnPreferenceClickListener(preference -> {
                     ((PowerPresetActivity) requireActivity()).openEditor(preset.id);
                     return true;
                 });
-                mCategory.addPreference(row);
+                mPresetsCategory.addPreference(row);
             }
-            // Reused rows keep their old order; reset it so they stay last.
-            mAddRow.setOrder(Preference.DEFAULT_ORDER);
-            mCategory.addPreference(mAddRow);
-            mResetRow.setOrder(Preference.DEFAULT_ORDER);
-            mCategory.addPreference(mResetRow);
         }
 
         /** A new user preset starts as a copy of the active one. */
@@ -200,7 +222,7 @@ public class PowerPresetActivity extends PartsActivity {
 
         private PowerPresetStore mStore;
         private PowerPreset mPreset;
-        private PreferenceCategory mHeader;
+        private PresetOverviewPreference mOverview;
         private CapSliderPreference mSilver;
         private CapSliderPreference mGold;
         private CapSliderPreference mPrime;
@@ -209,6 +231,8 @@ public class PowerPresetActivity extends PartsActivity {
         private TogglePreference mGpuIdle;
         private TogglePreference mPinBigCores;
         private TogglePreference mBusBoost;
+        private Preference mApply;
+        private Preference mRename;
 
         static PresetEditFragment newInstance(String presetId) {
             final PresetEditFragment fragment = new PresetEditFragment();
@@ -233,16 +257,20 @@ public class PowerPresetActivity extends PartsActivity {
             final PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(
                     requireContext());
 
-            addPresetCategory(screen);
+            addOverviewCategory(screen);
             addCpuCategory(screen);
-            addGovernorRow(screen);
-            addGpuRow(screen);
-            addGpuIdleRow(screen);
-            addPinBigCoresRow(screen);
-            addBusBoostRow(screen);
+            addGpuSchedulerCategory(screen);
+            addActionsCategory(screen);
+            addManageCategory(screen);
 
             syncControls();
             setPreferenceScreen(screen);
+        }
+
+        @Override
+        public void onViewCreated(View view, Bundle savedInstanceState) {
+            super.onViewCreated(view, savedInstanceState);
+            Ui.extendDpadFocusRange(getListView());
         }
 
         @Override
@@ -264,36 +292,139 @@ public class PowerPresetActivity extends PartsActivity {
         // Rows
         // -----------------------------------------------------------------
 
-        private void addPresetCategory(PreferenceScreen screen) {
+        private void addOverviewCategory(PreferenceScreen screen) {
             final PreferenceCategory category = new PreferenceCategory(requireContext());
             category.setKey("power_editor_header");
-            category.setTitle(mPreset.displayName(requireContext()));
-            mHeader = category;
+            category.setTitle(R.string.preset_editor_overview_category);
+            category.setIconSpaceReserved(false);
             screen.addPreference(category);
 
-            final Preference summary = new Preference(requireContext());
-            summary.setKey("power_editor_preset_summary");
-            summary.setTitle(R.string.power_editor_values_title);
-            summary.setSelectable(false);
-            summary.setSummary(mPreset.summary(requireContext()));
-            category.addPreference(summary);
+            mOverview = new PresetOverviewPreference(requireContext());
+            mOverview.setKey("power_editor_preset_summary");
+            category.addPreference(mOverview);
+        }
 
-            final Preference apply = new Preference(requireContext());
-            apply.setKey("power_editor_apply");
-            apply.setTitle(R.string.power_editor_apply_title);
-            apply.setOnPreferenceClickListener(preference -> {
+        private void addCpuCategory(PreferenceScreen screen) {
+            final PreferenceCategory cpu = new PreferenceCategory(requireContext());
+            cpu.setKey("power_editor_cpu");
+            cpu.setTitle(R.string.power_cpu_category);
+            cpu.setIconSpaceReserved(false);
+            screen.addPreference(cpu);
+
+            mSilver = newCapSlider("power_editor_cpu_silver", R.string.power_cpu_silver_title,
+                    R.drawable.ic_preset_cpu_silver, Power.SILVER_MIN_MHZ, Power.SILVER_STOCK_MHZ);
+            mSilver.setValueChangedListener((preference, value) -> {
+                mPreset.silverMhz = value;
+                commit();
+            });
+            cpu.addPreference(mSilver);
+
+            mGold = newCapSlider("power_editor_cpu_gold", R.string.power_cpu_gold_title,
+                    R.drawable.ic_preset_cpu_gold, Power.GOLD_MIN_MHZ, Power.GOLD_STOCK_MHZ);
+            mGold.setValueChangedListener((preference, value) -> {
+                mPreset.goldMhz = value;
+                commit();
+            });
+            cpu.addPreference(mGold);
+
+            mPrime = newCapSlider("power_editor_cpu_prime", R.string.power_cpu_prime_title,
+                    R.drawable.ic_preset_cpu_prime, Power.PRIME_MIN_MHZ, Power.PRIME_STOCK_MHZ);
+            mPrime.setValueChangedListener((preference, value) -> {
+                mPreset.primeMhz = value;
+                commit();
+            });
+            cpu.addPreference(mPrime);
+        }
+
+        private void addGpuSchedulerCategory(PreferenceScreen screen) {
+            final PreferenceCategory gpuScheduler = new PreferenceCategory(requireContext());
+            gpuScheduler.setKey("power_editor_gpu_scheduler");
+            gpuScheduler.setTitle(R.string.preset_power_gpu_scheduler_category);
+            gpuScheduler.setIconSpaceReserved(false);
+            screen.addPreference(gpuScheduler);
+
+            mGovernor = new Preference(requireContext());
+            mGovernor.setKey("power_editor_governor");
+            mGovernor.setTitle(R.string.power_governor_title);
+            mGovernor.setIcon(R.drawable.ic_preset_governor);
+            mGovernor.setOnPreferenceClickListener(preference -> {
+                showGovernorDialog();
+                return true;
+            });
+            gpuScheduler.addPreference(mGovernor);
+
+            mGpu = new Preference(requireContext());
+            mGpu.setKey("power_editor_gpu");
+            mGpu.setTitle(R.string.power_gpu_title);
+            mGpu.setIcon(R.drawable.ic_preset_gpu);
+            mGpu.setOnPreferenceClickListener(preference -> {
+                showGpuDialog();
+                return true;
+            });
+            gpuScheduler.addPreference(mGpu);
+
+            /** Keep the GPU clock between short bursts (#130). */
+            mGpuIdle = new TogglePreference(requireContext());
+            mGpuIdle.setKey("power_editor_gpu_idle");
+            mGpuIdle.setTitle(R.string.power_gpu_idle_title);
+            mGpuIdle.setSummaryText(getString(R.string.power_gpu_idle_summary));
+            mGpuIdle.setIcon(R.drawable.ic_preset_gpu_hold);
+            mGpuIdle.setOnToggleRequestedListener((preference, desired) -> {
+                mPreset.keepGpuClocks = desired;
+                commit();
+            });
+            gpuScheduler.addPreference(mGpuIdle);
+
+            /** Keep all Gold and Prime cores online via core_ctl/min_cpus (#277). */
+            mPinBigCores = new TogglePreference(requireContext());
+            mPinBigCores.setKey("power_editor_pin_big_cores");
+            mPinBigCores.setTitle(R.string.power_pin_big_cores_title);
+            mPinBigCores.setSummaryText(getString(R.string.power_pin_big_cores_summary));
+            mPinBigCores.setIcon(R.drawable.ic_preset_pin_cores);
+            mPinBigCores.setOnToggleRequestedListener((preference, desired) -> {
+                mPreset.pinBigCores = desired;
+                commit();
+            });
+            gpuScheduler.addPreference(mPinBigCores);
+
+            /** Unlock DDR/LLCC bus_dcvs and disable KGSL bus split (#277). */
+            mBusBoost = new TogglePreference(requireContext());
+            mBusBoost.setKey("power_editor_bus_boost");
+            mBusBoost.setTitle(R.string.power_bus_boost_title);
+            mBusBoost.setSummaryText(getString(R.string.power_bus_boost_summary));
+            mBusBoost.setIcon(R.drawable.ic_preset_bus_boost);
+            mBusBoost.setOnToggleRequestedListener((preference, desired) -> {
+                mPreset.busBoost = desired;
+                commit();
+            });
+            gpuScheduler.addPreference(mBusBoost);
+        }
+
+        private void addActionsCategory(PreferenceScreen screen) {
+            final PreferenceCategory actions = new PreferenceCategory(requireContext());
+            actions.setKey("power_editor_actions");
+            actions.setTitle(R.string.preset_actions_category);
+            actions.setIconSpaceReserved(false);
+            screen.addPreference(actions);
+
+            mApply = new Preference(requireContext());
+            mApply.setKey("power_editor_apply");
+            mApply.setTitle(R.string.power_editor_apply_title);
+            mApply.setIcon(R.drawable.ic_preset_apply);
+            mApply.setOnPreferenceClickListener(preference -> {
                 Power.apply(mPreset);
                 Toast.makeText(requireContext(), R.string.power_editor_applied,
                         Toast.LENGTH_SHORT).show();
-                updateApplyRow(preference);
+                syncControls();
                 return true;
             });
-            category.addPreference(apply);
+            actions.addPreference(mApply);
 
             final Preference duplicate = new Preference(requireContext());
             duplicate.setKey("power_editor_duplicate");
             duplicate.setTitle(R.string.duplicate);
             duplicate.setSummary(R.string.power_editor_duplicate_summary);
+            duplicate.setIcon(R.drawable.ic_preset_duplicate);
             duplicate.setOnPreferenceClickListener(preference -> {
                 final PowerPreset copy = mStore.add(mPreset,
                         mStore.newPresetName(requireContext()));
@@ -305,13 +436,14 @@ public class PowerPresetActivity extends PartsActivity {
                 startActivity(PowerPresetEditActivity.intent(requireContext(), copy.id));
                 return true;
             });
-            category.addPreference(duplicate);
+            actions.addPreference(duplicate);
 
             if (mPreset.builtin) {
                 final Preference reset = new Preference(requireContext());
                 reset.setKey("power_editor_reset");
                 reset.setTitle(R.string.power_editor_reset_one_title);
                 reset.setSummary(R.string.power_editor_reset_one_summary);
+                reset.setIcon(R.drawable.ic_preset_reset);
                 reset.setOnPreferenceClickListener(preference -> {
                     mStore.resetPreset(mPreset);
                     if (isActive()) {
@@ -320,126 +452,47 @@ public class PowerPresetActivity extends PartsActivity {
                     syncControls();
                     return true;
                 });
-                category.addPreference(reset);
+                actions.addPreference(reset);
             }
+        }
 
-            final Preference rename = new Preference(requireContext());
-            rename.setKey("power_editor_rename");
-            rename.setTitle(R.string.rename);
-            rename.setSummary(mPreset.name);
-            rename.setOnPreferenceClickListener(preference -> {
+        private void addManageCategory(PreferenceScreen screen) {
+            final PreferenceCategory manage = new PreferenceCategory(requireContext());
+            manage.setKey("power_editor_manage");
+            manage.setTitle(R.string.preset_manage_category);
+            manage.setIconSpaceReserved(false);
+            screen.addPreference(manage);
+
+            mRename = new Preference(requireContext());
+            mRename.setKey("power_editor_rename");
+            mRename.setTitle(R.string.rename);
+            mRename.setSummary(mPreset.name);
+            mRename.setIcon(R.drawable.ic_preset_rename);
+            mRename.setOnPreferenceClickListener(preference -> {
                 showRenameDialog();
                 return true;
             });
-            category.addPreference(rename);
+            manage.addPreference(mRename);
 
             final Preference delete = new Preference(requireContext());
             delete.setKey("power_editor_delete");
             delete.setTitle(R.string.delete);
             delete.setSummary(R.string.power_editor_delete_summary);
+            delete.setIcon(R.drawable.ic_preset_delete);
             delete.setOnPreferenceClickListener(preference -> {
                 confirmDelete();
                 return true;
             });
-            category.addPreference(delete);
+            manage.addPreference(delete);
         }
 
-        private void addCpuCategory(PreferenceScreen screen) {
-            final PreferenceCategory cpu = new PreferenceCategory(requireContext());
-            cpu.setTitle(R.string.power_cpu_category);
-            screen.addPreference(cpu);
-
-            mSilver = newCapSlider("power_editor_cpu_silver", R.string.power_cpu_silver_title,
-                    Power.SILVER_MIN_MHZ, Power.SILVER_STOCK_MHZ);
-            mSilver.setValueChangedListener((preference, value) -> {
-                mPreset.silverMhz = value;
-                commit();
-            });
-            cpu.addPreference(mSilver);
-
-            mGold = newCapSlider("power_editor_cpu_gold", R.string.power_cpu_gold_title,
-                    Power.GOLD_MIN_MHZ, Power.GOLD_STOCK_MHZ);
-            mGold.setValueChangedListener((preference, value) -> {
-                mPreset.goldMhz = value;
-                commit();
-            });
-            cpu.addPreference(mGold);
-
-            mPrime = newCapSlider("power_editor_cpu_prime", R.string.power_cpu_prime_title,
-                    Power.PRIME_MIN_MHZ, Power.PRIME_STOCK_MHZ);
-            mPrime.setValueChangedListener((preference, value) -> {
-                mPreset.primeMhz = value;
-                commit();
-            });
-            cpu.addPreference(mPrime);
-        }
-
-        private void addGovernorRow(PreferenceScreen screen) {
-            mGovernor = new Preference(requireContext());
-            mGovernor.setKey("power_editor_governor");
-            mGovernor.setTitle(R.string.power_governor_title);
-            mGovernor.setOnPreferenceClickListener(preference -> {
-                showGovernorDialog();
-                return true;
-            });
-            screen.addPreference(mGovernor);
-        }
-
-        private void addGpuRow(PreferenceScreen screen) {
-            mGpu = new Preference(requireContext());
-            mGpu.setKey("power_editor_gpu");
-            mGpu.setTitle(R.string.power_gpu_title);
-            mGpu.setOnPreferenceClickListener(preference -> {
-                showGpuDialog();
-                return true;
-            });
-            screen.addPreference(mGpu);
-        }
-
-        /** Keep the GPU clock between short bursts (#130). */
-        private void addGpuIdleRow(PreferenceScreen screen) {
-            mGpuIdle = new TogglePreference(requireContext());
-            mGpuIdle.setKey("power_editor_gpu_idle");
-            mGpuIdle.setTitle(R.string.power_gpu_idle_title);
-            mGpuIdle.setSummaryText(getString(R.string.power_gpu_idle_summary));
-            mGpuIdle.setOnToggleRequestedListener((preference, desired) -> {
-                mPreset.keepGpuClocks = desired;
-                commit();
-            });
-            screen.addPreference(mGpuIdle);
-        }
-
-        /** Keep all Gold and Prime cores online via core_ctl/min_cpus (#277). */
-        private void addPinBigCoresRow(PreferenceScreen screen) {
-            mPinBigCores = new TogglePreference(requireContext());
-            mPinBigCores.setKey("power_editor_pin_big_cores");
-            mPinBigCores.setTitle(R.string.power_pin_big_cores_title);
-            mPinBigCores.setSummaryText(getString(R.string.power_pin_big_cores_summary));
-            mPinBigCores.setOnToggleRequestedListener((preference, desired) -> {
-                mPreset.pinBigCores = desired;
-                commit();
-            });
-            screen.addPreference(mPinBigCores);
-        }
-
-        /** Unlock DDR/LLCC bus_dcvs and disable KGSL bus split (#277). */
-        private void addBusBoostRow(PreferenceScreen screen) {
-            mBusBoost = new TogglePreference(requireContext());
-            mBusBoost.setKey("power_editor_bus_boost");
-            mBusBoost.setTitle(R.string.power_bus_boost_title);
-            mBusBoost.setSummaryText(getString(R.string.power_bus_boost_summary));
-            mBusBoost.setOnToggleRequestedListener((preference, desired) -> {
-                mPreset.busBoost = desired;
-                commit();
-            });
-            screen.addPreference(mBusBoost);
-        }
-
-        private CapSliderPreference newCapSlider(String key, int title, int min, int max) {
+        private CapSliderPreference newCapSlider(String key, int title, int iconRes,
+                int min, int max) {
             final CapSliderPreference slider =
                     new CapSliderPreference(requireContext(), CAP_STEP_MHZ);
             slider.setKey(key);
             slider.setTitle(title);
+            slider.setIcon(iconRes);
             slider.setRange(min, max);
             slider.setValueFormat(getString(R.string.power_mhz_format));
             return slider;
@@ -514,20 +567,37 @@ public class PowerPresetActivity extends PartsActivity {
             if (mBusBoost != null) {
                 mBusBoost.setChecked(mPreset.busBoost);
             }
-            if (mHeader != null) {
-                mHeader.setTitle(mPreset.displayName(requireContext()));
+            if (mOverview != null) {
+                final boolean active = isActive();
+                mOverview.setOverview(
+                        mPreset.displayName(requireContext()),
+                        mPreset.builtin,
+                        active,
+                        new PresetOverviewPreference.Row(
+                                getString(R.string.preset_spec_status),
+                                getString(active
+                                        ? R.string.preset_badge_active
+                                        : R.string.preset_badge_inactive),
+                                active),
+                        new PresetOverviewPreference.Row(
+                                getString(R.string.preset_spec_governor),
+                                Power.sanitizeGovernor(mPreset.governor)),
+                        new PresetOverviewPreference.Row(
+                                getString(R.string.preset_spec_cpu),
+                                getString(R.string.preset_power_caps_value,
+                                        mPreset.silverMhz, mPreset.goldMhz, mPreset.primeMhz)),
+                        new PresetOverviewPreference.Row(
+                                getString(R.string.preset_spec_gpu),
+                                getString(R.string.preset_power_gpu_value, mPreset.gpuMhz)),
+                        new PresetOverviewPreference.Row(
+                                getString(R.string.preset_spec_tuning),
+                                Ui.powerBoostFlagsSummary(requireContext(), mPreset)));
             }
-            final Preference rename = findPreference("power_editor_rename");
-            if (rename != null) {
-                rename.setSummary(mPreset.name);
+            if (mRename != null) {
+                mRename.setSummary(mPreset.name);
             }
-            final Preference apply = findPreference("power_editor_apply");
-            if (apply != null) {
-                updateApplyRow(apply);
-            }
-            final Preference values = findPreference("power_editor_preset_summary");
-            if (values != null) {
-                values.setSummary(mPreset.summary(requireContext()));
+            if (mApply != null) {
+                updateApplyRow(mApply);
             }
         }
 

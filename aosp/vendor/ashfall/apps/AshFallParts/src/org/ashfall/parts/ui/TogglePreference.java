@@ -22,6 +22,7 @@ import android.os.Parcelable;
 import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.view.View;
+import android.widget.ImageView;
 import android.widget.Switch;
 import android.widget.TextView;
 
@@ -88,9 +89,12 @@ public class TogglePreference extends Preference {
     public void onBindViewHolder(PreferenceViewHolder holder) {
         super.onBindViewHolder(holder);
         final View item = holder.itemView;
+        final View iconFrame = item.findViewById(R.id.toggle_icon_frame);
+        final ImageView icon = item.findViewById(R.id.toggle_icon);
         final TextView title = item.findViewById(R.id.toggle_title);
         final TextView summary = item.findViewById(R.id.toggle_summary);
         final Switch toggle = item.findViewById(R.id.toggle_switch);
+        Ui.bindPreferenceIcon(iconFrame, icon, getIcon(), isEnabled());
         if (title != null) {
             title.setText(getTitle());
         }
