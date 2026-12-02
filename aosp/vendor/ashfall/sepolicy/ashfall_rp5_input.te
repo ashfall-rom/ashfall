@@ -14,7 +14,6 @@ init_daemon_domain(ashfall_rp5_input)
 # MCU UART (labelled serial_device in file_contexts) and the uinput node.
 allow ashfall_rp5_input serial_device:chr_file rw_file_perms;
 allow ashfall_rp5_input uhid_device:chr_file rw_file_perms;
-allow ashfall_rp5_input hidraw_device:chr_file rw_file_perms;
 
 # /dev/input (#138): fusion opens every node once to classify it, reads the
 # gamepad events, grabs the external gamepads (EVIOCGRAB) and replays force

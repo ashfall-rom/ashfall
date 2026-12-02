@@ -223,10 +223,6 @@ struct pad_handle {
     uint8_t keybits[FUSION_BITS_BYTES(KEY_MAX + 1)];
     uint8_t absbits[FUSION_BITS_BYTES(ABS_MAX + 1)];
     struct ff_relay ff[FUSION_FF_MAX];
-    int applied_rumble_pct;
-    bool has_ff_gain;
-    int hidraw_fd;
-    bool hidraw_checked;
     /* Pass-through shadow (#250): valid while pointer.on and fusion off. */
     int shadow_fd;
     char shadow_node[64];
@@ -254,11 +250,6 @@ struct daemon {
     int syskey_fd;  /* Home/Back/Menu keyboard device (#185) */
     int own_fd;    /* our own event node, for EV_FF play events */
     int notify_fd; /* inotify watch on /dev/input */
-    int rumble_test_fd;
-    bool rumble_test_owned;
-    bool rumble_test_hidraw;
-    int rumble_test_eff_id;
-    int64_t rumble_test_stop_ms;
 
     bool fusion_device; /* the uinput device currently is the fusion pad */
     bool grabbed;       /* a tester owns GRAB ON */
@@ -655,7 +646,6 @@ static void pad_release_fd(struct pad_handle *pad)
     memset(pad, 0, sizeof(*pad));
     pad->fd = -1;
     pad->shadow_fd = -1;
-    pad->hidraw_fd = -1;
 }
 
 /* The event node of one of our own shadows must never be opened as a pad: it
@@ -1129,7 +1119,6 @@ struct pad_probe {
      * vendor:product:connection key. */
     struct fusion_node node;
     char key[FUSION_KEY_MAX];
-    bool has_ff_gain;
     bool motion_only; /* log only: the node is left on the sensor path */
 };
 
@@ -1153,13 +1142,11 @@ static bool probe_pad(int fd, struct pad_probe *out)
     uint8_t keybits[FUSION_BITS_BYTES(KEY_MAX + 1)];
     uint8_t absbits[FUSION_BITS_BYTES(ABS_MAX + 1)];
     uint8_t props[FUSION_BITS_BYTES(INPUT_PROP_MAX + 1)];
-    uint8_t ffbits[FUSION_BITS_BYTES(FF_MAX + 1)];
 
     memset(out, 0, sizeof(*out));
     memset(keybits, 0, sizeof(keybits));
     memset(absbits, 0, sizeof(absbits));
     memset(props, 0, sizeof(props));
-    memset(ffbits, 0, sizeof(ffbits));
 
     if (ioctl(fd, EVIOCGID, &out->id) < 0)
         return false;
@@ -1171,8 +1158,6 @@ static bool probe_pad(int fd, struct pad_probe *out)
         memset(absbits, 0, sizeof(absbits));
     if (ioctl(fd, EVIOCGPROP(sizeof(props)), props) < 0)
         memset(props, 0, sizeof(props));
-    if (ioctl(fd, EVIOCGBIT(EV_FF, sizeof(ffbits)), ffbits) >= 0)
-        out->has_ff_gain = fusion_bits_test(ffbits, FF_GAIN);
 
     out->connection = connection_of(&out->id);
     out->node.vendor = out->id.vendor;
@@ -1235,27 +1220,6 @@ static void pad_drop(struct daemon *d, int slot, const char *reason)
 
     if (pad->fd < 0)
         return;
-    if (d->rumble_test_fd == pad->fd) {
-        if (d->rumble_test_eff_id >= 0) {
-            struct input_event ev;
-
-            memset(&ev, 0, sizeof(ev));
-            ev.type = EV_FF;
-            ev.code = (uint16_t)d->rumble_test_eff_id;
-            ev.value = 0;
-            write(d->rumble_test_fd, &ev, sizeof(ev));
-            ioctl(d->rumble_test_fd, EVIOCRMFF, d->rumble_test_eff_id);
-        }
-        d->rumble_test_fd = -1;
-        d->rumble_test_owned = false;
-        d->rumble_test_hidraw = false;
-        d->rumble_test_eff_id = -1;
-        d->rumble_test_stop_ms = 0;
-    }
-    if (pad->hidraw_fd >= 0) {
-        close(pad->hidraw_fd);
-        pad->hidraw_fd = -1;
-    }
     /* A pad unplugged mid-press releases everything, including the pointer
      * buttons it held: the shared bus only lifts the device's button when no
      * other source still holds it (#250). */
@@ -1283,7 +1247,6 @@ static void pad_drop(struct daemon *d, int slot, const char *reason)
     memset(pad, 0, sizeof(*pad));
     pad->fd = -1;
     pad->shadow_fd = -1;
-    pad->hidraw_fd = -1;
 }
 
 static void pad_drop_all(struct daemon *d)
@@ -1392,10 +1355,7 @@ static void pad_scan(struct daemon *d)
             memset(handle, 0, sizeof(*handle));
             handle->fd = fd;
             handle->shadow_fd = -1;
-            handle->hidraw_fd = -1;
             handle->writable = writable;
-            handle->applied_rumble_pct = -1;
-            handle->has_ff_gain = probe.has_ff_gain;
             snprintf(handle->node, sizeof(handle->node), "%s", node);
             snprintf(handle->name, sizeof(handle->name), "%s", probe.name);
             handle->id = probe.id;
@@ -1456,10 +1416,7 @@ static void pad_scan(struct daemon *d)
         memset(handle, 0, sizeof(*handle));
         handle->fd = fd;
         handle->shadow_fd = -1;
-        handle->hidraw_fd = -1;
         handle->writable = writable;
-        handle->applied_rumble_pct = -1;
-        handle->has_ff_gain = probe.has_ff_gain;
         snprintf(handle->node, sizeof(handle->node), "%s", node);
         snprintf(handle->name, sizeof(handle->name), "%s", probe.name);
         handle->id = probe.id;
@@ -1570,74 +1527,12 @@ static void effect_forget(struct daemon *d, int id)
     }
 }
 
-static uint16_t scale_ff_u16(uint16_t v, int pct)
-{
-    uint32_t scaled;
-
-    if (v == 0 || pct <= 0)
-        return 0;
-    if (pct >= 100)
-        return v;
-    scaled = ((uint32_t)v * (uint32_t)pct + 50u) / 100u;
-    if (scaled == 0)
-        scaled = 1;
-    return scaled > 0xffffu ? 0xffffu : (uint16_t)scaled;
-}
-
-static int16_t scale_ff_s16(int16_t v, int pct)
-{
-    int32_t scaled;
-
-    if (v == 0 || pct <= 0)
-        return 0;
-    if (pct >= 100)
-        return v;
-    scaled = ((int32_t)v * pct) / 100;
-    if (scaled == 0)
-        scaled = v > 0 ? 1 : -1;
-    if (scaled > 32767)
-        return 32767;
-    if (scaled < -32768)
-        return -32768;
-    return (int16_t)scaled;
-}
-
-static void pad_apply_rumble_gain(struct pad_handle *pad, int pct)
-{
-    if (!pad || pad->fd < 0 || !pad->writable)
-        return;
-    if (pad->applied_rumble_pct == pct)
-        return;
-    for (int i = 0; i < FUSION_FF_MAX; i++) {
-        if (!pad->ff[i].used)
-            continue;
-        ioctl(pad->fd, EVIOCRMFF, pad->ff[i].pad_id);
-        pad->ff[i].used = false;
-    }
-    if (pad->has_ff_gain) {
-        struct input_event ev;
-
-        memset(&ev, 0, sizeof(ev));
-        ev.type = EV_FF;
-        ev.code = FF_GAIN;
-        ev.value = (pct <= 0) ? 0 : (pct >= 100 ? 0xffff : (pct * 0xffff) / 100);
-        write(pad->fd, &ev, sizeof(ev));
-    }
-    pad->applied_rumble_pct = pct;
-}
-
-/* Upload `src` scaled by `rumble_pct` to one pad the first time a play
- * request arrives, then replay every play/stop with that pad's own effect id.
- * Any error is logged and the pad skipped: a pad that stopped answering must
- * never stall the input loop. */
-static int pad_effect(struct pad_handle *pad, const struct ff_effect *src,
-                      int rumble_pct)
+/* Upload `src` to one pad the first time a play request arrives, then replay
+ * every play/stop with that pad's own effect id.  Any error is logged and the
+ * pad skipped: a pad that stopped answering must never stall the input loop. */
+static int pad_effect(struct pad_handle *pad, const struct ff_effect *src)
 {
     struct ff_effect effect;
-
-    pad_apply_rumble_gain(pad, rumble_pct);
-    if (rumble_pct <= 0)
-        return -1;
 
     for (int i = 0; i < FUSION_FF_MAX; i++) {
         if (pad->ff[i].used && pad->ff[i].src_id == src->id)
@@ -1648,18 +1543,6 @@ static int pad_effect(struct pad_handle *pad, const struct ff_effect *src,
             continue;
         effect = *src;
         effect.id = -1;
-        if (effect.type == FF_RUMBLE) {
-            effect.u.rumble.strong_magnitude =
-                scale_ff_u16(effect.u.rumble.strong_magnitude, rumble_pct);
-            effect.u.rumble.weak_magnitude =
-                scale_ff_u16(effect.u.rumble.weak_magnitude, rumble_pct);
-        } else if (effect.type == FF_CONSTANT) {
-            effect.u.constant.level =
-                scale_ff_s16(effect.u.constant.level, rumble_pct);
-        } else if (effect.type == FF_PERIODIC) {
-            effect.u.periodic.magnitude =
-                scale_ff_s16(effect.u.periodic.magnitude, rumble_pct);
-        }
         if (ioctl(pad->fd, EVIOCSFF, &effect) < 0) {
             ah_logf(AH_LOG_WARN, "fusion: EVIOCSFF on %s: %s", pad->key,
                     strerror(errno));
@@ -1674,350 +1557,6 @@ static int pad_effect(struct pad_handle *pad, const struct ff_effect *src,
     return -1;
 }
 
-/*
- * Transient 200 ms rumble test pulse for an external controller (`FUSION
- * TEST_RUMBLE <key> <pct>`).  Uses the grabbed pad handle when Fusion or
- * Pointer owns it, or opens the matching /dev/input/event* node read-write
- * without grabbing when Fusion is off, and cleans up after 210 ms.
- */
-static bool hidraw_send_pid05(int fd, int left_pct, int right_pct)
-{
-    uint8_t pkt[5];
-
-    if (left_pct < 0)
-        left_pct = 0;
-    else if (left_pct > 100)
-        left_pct = 100;
-    if (right_pct < 0)
-        right_pct = 0;
-    else if (right_pct > 100)
-        right_pct = 100;
-    pkt[0] = 0x05;
-    pkt[1] = (uint8_t)left_pct;
-    pkt[2] = (uint8_t)right_pct;
-    pkt[3] = 0x00;
-    pkt[4] = 0x00;
-    return write(fd, pkt, sizeof(pkt)) == (ssize_t)sizeof(pkt);
-}
-
-static bool hidraw_supports_pid05(const char *hidraw_name)
-{
-    static const uint8_t pat[] = {
-        0x85, 0x05, 0x15, 0x00, 0x25, 0x64, 0x75, 0x08, 0x95, 0x04, 0x91, 0x02
-    };
-    char path[128];
-    uint8_t desc[512];
-    int fd;
-    ssize_t n;
-    bool has_pid = false;
-
-    snprintf(path, sizeof(path), "/sys/class/hidraw/%s/device/report_descriptor",
-             hidraw_name);
-    fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return false;
-    n = read(fd, desc, sizeof(desc));
-    close(fd);
-    if (n < (ssize_t)sizeof(pat) + 2)
-        return false;
-    for (ssize_t i = 0; i + 1 < n; i++) {
-        if (desc[i] == 0x05 && desc[i + 1] == 0x0f) {
-            has_pid = true;
-            break;
-        }
-    }
-    if (!has_pid)
-        return false;
-    for (ssize_t i = 0; i + (ssize_t)sizeof(pat) <= n; i++) {
-        if (memcmp(desc + i, pat, sizeof(pat)) == 0)
-            return true;
-    }
-    return false;
-}
-
-static bool read_hidraw_pad_key(const char *hidraw_name, char *out, size_t out_sz)
-{
-    char path[128];
-    char buf[512];
-    int fd;
-    ssize_t n;
-    char *line;
-    char *save = NULL;
-
-    snprintf(path, sizeof(path), "/sys/class/hidraw/%s/device/uevent",
-             hidraw_name);
-    fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return false;
-    n = read(fd, buf, sizeof(buf) - 1);
-    close(fd);
-    if (n <= 0)
-        return false;
-    buf[n] = '\0';
-    for (line = strtok_r(buf, "\n", &save); line;
-         line = strtok_r(NULL, "\n", &save)) {
-        unsigned int bus = 0, vid = 0, pid = 0;
-
-        if (sscanf(line, "HID_ID=%x:%x:%x", &bus, &vid, &pid) == 3) {
-            enum fusion_connection conn =
-                (bus == BUS_BLUETOOTH) ? FUSION_CONN_BT : FUSION_CONN_USB;
-
-            fusion_key_format((uint16_t)vid, (uint16_t)pid, conn, out, out_sz);
-            return true;
-        }
-    }
-    return false;
-}
-
-static int find_pad_hidraw_fd(const char *key)
-{
-    DIR *dir = opendir("/sys/class/hidraw");
-    struct dirent *entry;
-    int fallback_fd = -1;
-    char prefix[16];
-
-    if (!dir || !key || !key[0])
-        return -1;
-    memset(prefix, 0, sizeof(prefix));
-    if (strlen(key) >= 9 && key[4] == ':' && key[9] == ':')
-        memcpy(prefix, key, 10);
-
-    for (entry = readdir(dir); entry; entry = readdir(dir)) {
-        char cand[FUSION_KEY_MAX];
-        char devnode[64];
-        int fd;
-
-        if (strncmp(entry->d_name, "hidraw", 6) != 0)
-            continue;
-        if (!read_hidraw_pad_key(entry->d_name, cand, sizeof(cand)))
-            continue;
-        if (!hidraw_supports_pid05(entry->d_name))
-            continue;
-        snprintf(devnode, sizeof(devnode), "/dev/%s", entry->d_name);
-        if (!strcmp(cand, key)) {
-            fd = open(devnode, O_RDWR | O_NONBLOCK | O_CLOEXEC);
-            if (fd >= 0) {
-                if (fallback_fd >= 0)
-                    close(fallback_fd);
-                closedir(dir);
-                return fd;
-            }
-        } else if (prefix[0] && strncmp(cand, prefix, 10) == 0 &&
-                   fallback_fd < 0) {
-            fallback_fd = open(devnode, O_RDWR | O_NONBLOCK | O_CLOEXEC);
-        }
-    }
-    closedir(dir);
-    return fallback_fd;
-}
-
-static void rumble_test_stop(struct daemon *d)
-{
-    if (!d || d->rumble_test_fd < 0)
-        return;
-    if (d->rumble_test_hidraw) {
-        hidraw_send_pid05(d->rumble_test_fd, 0, 0);
-    } else if (d->rumble_test_eff_id >= 0) {
-        struct input_event ev;
-
-        memset(&ev, 0, sizeof(ev));
-        ev.type = EV_FF;
-        ev.code = (uint16_t)d->rumble_test_eff_id;
-        ev.value = 0;
-        write(d->rumble_test_fd, &ev, sizeof(ev));
-        ioctl(d->rumble_test_fd, EVIOCRMFF, d->rumble_test_eff_id);
-    }
-    if (d->rumble_test_owned)
-        close(d->rumble_test_fd);
-    d->rumble_test_fd = -1;
-    d->rumble_test_owned = false;
-    d->rumble_test_hidraw = false;
-    d->rumble_test_eff_id = -1;
-    d->rumble_test_stop_ms = 0;
-}
-
-static bool upload_test_ff_effect(int fd, int pct, struct ff_effect *out)
-{
-    memset(out, 0, sizeof(*out));
-    out->type = FF_RUMBLE;
-    out->id = -1;
-    out->u.rumble.strong_magnitude = scale_ff_u16(0xffffu, pct);
-    out->u.rumble.weak_magnitude = scale_ff_u16(0xffffu, pct);
-    out->replay.length = 200;
-    out->replay.delay = 0;
-    if (ioctl(fd, EVIOCSFF, out) == 0)
-        return true;
-
-    memset(out, 0, sizeof(*out));
-    out->type = FF_PERIODIC;
-    out->id = -1;
-    out->u.periodic.waveform = FF_SINE;
-    out->u.periodic.period = 50;
-    out->u.periodic.magnitude = scale_ff_s16(0x7fff, pct);
-    out->replay.length = 200;
-    if (ioctl(fd, EVIOCSFF, out) == 0)
-        return true;
-
-    memset(out, 0, sizeof(*out));
-    out->type = FF_CONSTANT;
-    out->id = -1;
-    out->u.constant.level = scale_ff_s16(0x7fff, pct);
-    out->replay.length = 200;
-    return ioctl(fd, EVIOCSFF, out) == 0;
-}
-
-static int find_ungrabbed_pad_fd(const char *key, bool *has_ff_gain)
-{
-    DIR *dir = opendir(INPUT_DIR);
-    struct dirent *entry;
-    int fallback_fd = -1;
-    bool fallback_gain = false;
-    char prefix[16];
-
-    if (!dir)
-        return -1;
-    memset(prefix, 0, sizeof(prefix));
-    if (strlen(key) >= 9 && key[4] == ':' && key[9] == ':')
-        memcpy(prefix, key, 10);
-
-    for (entry = readdir(dir); entry; entry = readdir(dir)) {
-        struct pad_probe probe;
-        char node[64];
-        int fd;
-        int rw;
-
-        if (strncmp(entry->d_name, "event", 5) != 0)
-            continue;
-        join_path(node, sizeof(node), INPUT_DIR, entry->d_name);
-        fd = open(node, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-        if (fd < 0)
-            continue;
-        if (!probe_pad(fd, &probe)) {
-            close(fd);
-            continue;
-        }
-        close(fd);
-        if (strcmp(probe.key, key) != 0) {
-            if (!prefix[0] || strncmp(probe.key, prefix, 10) != 0 ||
-                fallback_fd >= 0) {
-                continue;
-            }
-            rw = open(node, O_RDWR | O_NONBLOCK | O_CLOEXEC);
-            if (rw >= 0) {
-                fallback_fd = rw;
-                fallback_gain = probe.has_ff_gain;
-            }
-            continue;
-        }
-        rw = open(node, O_RDWR | O_NONBLOCK | O_CLOEXEC);
-        if (rw >= 0) {
-            if (fallback_fd >= 0)
-                close(fallback_fd);
-            if (has_ff_gain)
-                *has_ff_gain = probe.has_ff_gain;
-            closedir(dir);
-            return rw;
-        }
-    }
-    closedir(dir);
-    if (has_ff_gain)
-        *has_ff_gain = fallback_gain;
-    return fallback_fd;
-}
-
-static bool on_rumble_test(struct input_ctx *ctx, const char *key, int pct)
-{
-    struct daemon *d =
-        (struct daemon *)((char *)ctx - offsetof(struct daemon, ctx));
-    int fd = -1;
-    bool owned = false;
-    bool has_gain = false;
-    struct ff_effect effect;
-    struct input_event ev;
-
-    if (!d || !key || !key[0])
-        return false;
-    rumble_test_stop(d);
-    if (pct <= 0)
-        return true;
-
-    for (int i = 0; i < FUSION_MAX_PADS; i++) {
-        struct pad_handle *pad = &d->pads[i];
-
-        if (pad->fd >= 0 && pad->writable && !strcmp(pad->key, key)) {
-            fd = pad->fd;
-            pad_apply_rumble_gain(pad, pct);
-            break;
-        }
-    }
-    if (fd < 0) {
-        fd = find_ungrabbed_pad_fd(key, &has_gain);
-        if (fd >= 0) {
-            owned = true;
-            if (has_gain) {
-                memset(&ev, 0, sizeof(ev));
-                ev.type = EV_FF;
-                ev.code = FF_GAIN;
-                ev.value = (pct >= 100) ? 0xffff : (pct * 0xffff) / 100;
-                write(fd, &ev, sizeof(ev));
-            }
-        }
-    }
-    if (fd >= 0 && upload_test_ff_effect(fd, pct, &effect)) {
-        memset(&ev, 0, sizeof(ev));
-        ev.type = EV_FF;
-        ev.code = (uint16_t)effect.id;
-        ev.value = 1;
-        if (write(fd, &ev, sizeof(ev)) < 0) {
-            ah_logf(AH_LOG_WARN, "fusion: test rumble %s EV_FF: %s", key,
-                    strerror(errno));
-            ioctl(fd, EVIOCRMFF, effect.id);
-            if (owned)
-                close(fd);
-            return false;
-        }
-        d->rumble_test_fd = fd;
-        d->rumble_test_owned = owned;
-        d->rumble_test_hidraw = false;
-        d->rumble_test_eff_id = effect.id;
-        d->rumble_test_stop_ms = ah_now_ms() + 210;
-        ah_logf(AH_LOG_INFO, "fusion: test rumble %s at %d%% (evdev)", key, pct);
-        return true;
-    }
-
-    if (owned && fd >= 0)
-        close(fd);
-    {
-        int hid_fd = find_pad_hidraw_fd(key);
-
-        if (hid_fd >= 0 && hidraw_send_pid05(hid_fd, pct, pct)) {
-            d->rumble_test_fd = hid_fd;
-            d->rumble_test_owned = true;
-            d->rumble_test_hidraw = true;
-            d->rumble_test_eff_id = -1;
-            d->rumble_test_stop_ms = ah_now_ms() + 210;
-            ah_logf(AH_LOG_INFO, "fusion: test rumble %s at %d%% (hidraw)",
-                    key, pct);
-            return true;
-        }
-        if (hid_fd >= 0)
-            close(hid_fd);
-    }
-    ah_logf(AH_LOG_WARN, "fusion: test rumble %s: rumble unavailable", key);
-    return false;
-}
-
-static int hidraw_scale_0_100(uint16_t mag, int pct)
-{
-    uint16_t scaled = scale_ff_u16(mag, pct);
-    int out;
-
-    if (scaled == 0)
-        return 0;
-    out = (int)(((uint32_t)scaled * 100u + 32767u) / 65535u);
-    return out < 1 ? 1 : (out > 100 ? 100 : out);
-}
-
 static void ff_relay(struct daemon *d, int id, int value)
 {
     const struct ff_effect *src = effect_find(d, id);
@@ -2028,56 +1567,13 @@ static void ff_relay(struct daemon *d, int id, int value)
     for (int i = 0; i < FUSION_MAX_PADS; i++) {
         struct pad_handle *pad = &d->pads[i];
         struct input_event ev;
-        int pct;
         int pad_id;
 
         if (pad->fd < 0 || !pad->writable)
             continue;
-        pct = fusion_pad_rumble_pct(&d->fusion, pad->key);
-        if (value == 0 || pct <= 0) {
-            pad_apply_rumble_gain(pad, pct);
-            for (int j = 0; j < FUSION_FF_MAX; j++) {
-                if (pad->ff[j].used && pad->ff[j].src_id == id) {
-                    memset(&ev, 0, sizeof(ev));
-                    ev.type = EV_FF;
-                    ev.code = (uint16_t)pad->ff[j].pad_id;
-                    ev.value = 0;
-                    write(pad->fd, &ev, sizeof(ev));
-                }
-            }
-            if (pad->hidraw_fd >= 0)
-                hidraw_send_pid05(pad->hidraw_fd, 0, 0);
+        pad_id = pad_effect(pad, src);
+        if (pad_id < 0)
             continue;
-        }
-        if (pad->hidraw_fd >= 0) {
-            if (src->type == FF_RUMBLE) {
-                hidraw_send_pid05(
-                    pad->hidraw_fd,
-                    hidraw_scale_0_100(src->u.rumble.strong_magnitude, pct),
-                    hidraw_scale_0_100(src->u.rumble.weak_magnitude, pct));
-            } else {
-                hidraw_send_pid05(pad->hidraw_fd, pct, pct);
-            }
-            continue;
-        }
-        pad_id = pad_effect(pad, src, pct);
-        if (pad_id < 0) {
-            if (!pad->hidraw_checked) {
-                pad->hidraw_checked = true;
-                pad->hidraw_fd = find_pad_hidraw_fd(pad->key);
-            }
-            if (pad->hidraw_fd >= 0) {
-                if (src->type == FF_RUMBLE) {
-                    hidraw_send_pid05(
-                        pad->hidraw_fd,
-                        hidraw_scale_0_100(src->u.rumble.strong_magnitude, pct),
-                        hidraw_scale_0_100(src->u.rumble.weak_magnitude, pct));
-                } else {
-                    hidraw_send_pid05(pad->hidraw_fd, pct, pct);
-                }
-            }
-            continue;
-        }
         memset(&ev, 0, sizeof(ev));
         ev.type = EV_FF;
         ev.code = (uint16_t)pad_id;
@@ -3023,9 +2519,6 @@ static void daemon_tick(struct daemon *d)
         mcu_send_init(d->mcu_fd);
     }
 
-    if (d->rumble_test_fd >= 0 && now >= d->rumble_test_stop_ms)
-        rumble_test_stop(d);
-
     sync_grab(d);
 }
 
@@ -3037,8 +2530,6 @@ int main(void)
     memset(&d, 0, sizeof(d));
     d.mcu_fd = d.uinput_fd = d.pointer_fd = d.own_fd = d.notify_fd = -1;
     d.syskey_fd = -1;
-    d.rumble_test_fd = -1;
-    d.rumble_test_eff_id = -1;
     for (int i = 0; i < FUSION_MAX_PADS; i++) {
         d.pads[i].fd = -1;
         d.pads[i].shadow_fd = -1;
@@ -3059,7 +2550,6 @@ int main(void)
     fusion_defaults(&d.fusion);
     fusion_settings_read(&d.fusion);
     d.ctx.fusion = &d.fusion;
-    d.ctx.on_rumble_test = on_rumble_test;
 
     syskey_defaults(&d.syskey);
     syskey_read_props(&d.syskey, NULL, NULL);
@@ -3191,14 +2681,6 @@ int main(void)
             if (syskey_ms >= 0 && syskey_ms < timeout)
                 timeout = syskey_ms;
         }
-        if (d.rumble_test_fd >= 0) {
-            int r_ms = (int)(d.rumble_test_stop_ms - ah_now_ms());
-
-            if (r_ms < 0)
-                r_ms = 0;
-            if (r_ms < timeout)
-                timeout = r_ms;
-        }
         rc = poll(fds, (nfds_t)nfds, timeout);
         if (rc < 0) {
             if (errno == EINTR)
@@ -3309,7 +2791,6 @@ int main(void)
         pointer_release(&d.pointer_pads[i], d.grabbed ? NULL : pointer_emit,
                         &d, &d.pointer_shared);
     pointer_destroy(&d);
-    rumble_test_stop(&d);
     pad_drop_all(&d);
     control_destroy(d.control);
     if (d.own_fd >= 0)

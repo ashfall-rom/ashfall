@@ -3057,65 +3057,6 @@ static void test_syskey_remap(void)
     unsetenv(PROP_SYSKEY_BACK_LONG);
 }
 
-static bool test_rumble_cb(struct input_ctx *ctx, const char *key, int pct)
-{
-    (void)ctx;
-    return strcmp(key, "045e:028e:usb") == 0 && pct == 75;
-}
-
-static void test_fusion_rumble(void)
-{
-    struct fusion_state fs;
-
-    unsetenv(PROP_PAD_RUMBLE);
-    fusion_defaults(&fs);
-    fusion_settings_read(&fs);
-    CHECK_EQ(fusion_pad_rumble_pct(&fs, "045e:028e:usb"), 60);
-
-    setenv(PROP_PAD_RUMBLE, "045e:028e:usb=85;054c:0ce6:bt=0", 1);
-    fusion_settings_read(&fs);
-    CHECK_EQ(fusion_pad_rumble_pct(&fs, "045e:028e:usb"), 85);
-    CHECK_EQ(fusion_pad_rumble_pct(&fs, "054c:0ce6:bt"), 0);
-    CHECK_EQ(fusion_pad_rumble_pct(&fs, "other:0001:usb"), 60);
-
-    CHECK(fusion_set_rumble(&fs, "045e:028e:usb", 120));
-    CHECK_EQ(fusion_pad_rumble_pct(&fs, "045e:028e:usb"), 100);
-    unsetenv(PROP_PAD_RUMBLE);
-
-    /* Control socket FUSION TEST_RUMBLE validation & callback dispatch. */
-    {
-        struct input_ctx ctx;
-        struct control *ctrl;
-        int sock;
-        char resp[128];
-
-        memset(&ctx, 0, sizeof(ctx));
-        fusion_defaults(&fs);
-        ctx.fusion = &fs;
-        ctx.on_rumble_test = test_rumble_cb;
-        ctrl = control_create(&ctx);
-        CHECK(ctrl != NULL);
-        sock = connect_client();
-        CHECK(sock >= 0);
-
-        client_command(ctrl, sock, "FUSION TEST_RUMBLE 045e:028e:usb 101\n",
-                       resp, sizeof(resp));
-        CHECK(strncmp(resp, "ERR ", 4) == 0);
-        client_command(ctrl, sock, "FUSION TEST_RUMBLE 045e:028e:usb -5\n",
-                       resp, sizeof(resp));
-        CHECK(strncmp(resp, "ERR ", 4) == 0);
-        client_command(ctrl, sock, "FUSION TEST_RUMBLE 045e:028e:usb 75\n",
-                       resp, sizeof(resp));
-        CHECK_EQ(strcmp(resp, "OK\n"), 0);
-        client_command(ctrl, sock, "FUSION TEST_RUMBLE 045e:028e:usb 50\n",
-                       resp, sizeof(resp));
-        CHECK(strncmp(resp, "ERR ", 4) == 0);
-
-        close(sock);
-        control_destroy(ctrl);
-    }
-}
-
 int main(void)
 {
     make_dir();
@@ -3173,7 +3114,6 @@ int main(void)
     test_fusion_hotplug();
     test_screen_state();
     test_syskey_remap();
-    test_fusion_rumble();
 
     {
         char cmd[PATH_MAX + 32];

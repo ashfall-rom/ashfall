@@ -47,8 +47,6 @@
 #define PROP_FUSION "persist.ashfall.pad.fusion"
 #define PROP_FUSION_LAYOUTS "persist.ashfall.pad.layouts"
 #define PROP_FUSION_REMAP "persist.ashfall.pad.remap"
-#define PROP_PAD_RUMBLE "persist.ashfall.pad.rumble"
-#define FUSION_DEFAULT_RUMBLE_PCT 60
 
 /* uinput identities: fusion on is the well-known Xbox One S pad, fusion off is
  * exactly the device this daemon has always created. */
@@ -100,11 +98,10 @@ struct fusion_remap {
     uint16_t to;
 };
 
-/* One pad's persisted layout, rumble % + custom from->to code map. */
+/* One pad's persisted layout + custom from->to code map. */
 struct fusion_pad_config {
     char key[FUSION_KEY_MAX];
     enum fusion_layout layout;
-    int rumble_pct; /* 0..100, default FUSION_DEFAULT_RUMBLE_PCT (60) */
     struct fusion_remap map[FUSION_MAX_REMAP];
     int map_count;
 };
@@ -116,7 +113,6 @@ struct fusion_pad {
     char name[FUSION_NAME_MAX];
     enum fusion_connection connection;
     enum fusion_layout layout;
-    int rumble_pct;
     struct fusion_remap map[FUSION_MAX_REMAP];
     int map_count;
     uint32_t keys[FUSION_KEY_WORDS]; /* codes as heard from the pad, pre-remap */
@@ -153,7 +149,6 @@ struct fusion_state {
     char enabled_text[8];
     char layouts_text[512];
     char remap_text[512];
-    char rumble_text[512];
 };
 
 /* absinfo read from the pad, indexed by ABS code. */
@@ -270,8 +265,6 @@ bool fusion_set_layout(struct fusion_state *fs, const char *key,
                        enum fusion_layout layout);
 bool fusion_set_remap(struct fusion_state *fs, const char *key,
                       const char *map_text);
-bool fusion_set_rumble(struct fusion_state *fs, const char *key, int pct);
-int fusion_pad_rumble_pct(const struct fusion_state *fs, const char *key);
 
 /* --- pad registry (state only; the fds live in the daemon) --------------- */
 

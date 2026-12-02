@@ -32,9 +32,6 @@ struct input_ctx {
 
     /* Fired after SET CAL / RESET CAL so the caller can log/report. */
     void (*on_calibration_changed)(struct input_ctx *ctx);
-
-    /* Fired on FUSION TEST_RUMBLE <key> <pct> to pulse an external pad. */
-    bool (*on_rumble_test)(struct input_ctx *ctx, const char *key, int pct);
 };
 
 /* Load user -> factory copy -> built-in defaults into ctx->cal. */

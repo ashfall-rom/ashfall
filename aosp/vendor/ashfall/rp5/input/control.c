@@ -319,36 +319,6 @@ static void handle_fusion(struct control *control, int fd, char **tokens,
             log_fusion_settings(fs);
             reply(fd, "OK\n");
         }
-    } else if (count == 4 && !strcmp(tokens[1], "RUMBLE")) {
-        char *end = NULL;
-        long pct;
-
-        snprintf(key, sizeof(key), "%s", tokens[2]);
-        errno = 0;
-        pct = strtol(tokens[3], &end, 10);
-        if (errno != 0 || end == tokens[3] || (end && *end) ||
-            !fusion_set_rumble(fs, key, (int)pct)) {
-            reply(fd, "ERR bad rumble setting\n");
-        } else {
-            ah_logf(AH_LOG_INFO, "fusion: rumble %s=%ld%%", key, pct);
-            reply(fd, "OK\n");
-        }
-    } else if (count == 4 && !strcmp(tokens[1], "TEST_RUMBLE")) {
-        char *end = NULL;
-        long pct;
-
-        snprintf(key, sizeof(key), "%s", tokens[2]);
-        errno = 0;
-        pct = strtol(tokens[3], &end, 10);
-        if (errno != 0 || end == tokens[3] || (end && *end) ||
-            pct < 0 || pct > 100) {
-            reply(fd, "ERR bad rumble pct\n");
-        } else if (control->ctx && control->ctx->on_rumble_test &&
-                   !control->ctx->on_rumble_test(control->ctx, key, (int)pct)) {
-            reply(fd, "ERR pad rumble unavailable\n");
-        } else {
-            reply(fd, "OK\n");
-        }
     } else if (count == 2 && !strcmp(tokens[1], "RESCAN")) {
         fs->rescan = true;
         reply(fd, "OK\n");

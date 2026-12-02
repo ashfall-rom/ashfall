@@ -19,7 +19,6 @@ package org.ashfall.parts;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
-import android.hardware.input.InputManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -27,7 +26,6 @@ import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.text.InputType;
-import android.view.InputDevice;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -52,10 +50,8 @@ import org.ashfall.parts.ui.SliderPreference;
 import org.ashfall.parts.ui.Ui;
 
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 
 /**
  * Controller page: fusion, tester, calibration wizard and deadzones.
@@ -88,7 +84,6 @@ public class ControllerActivity extends PartsActivity {
         private MainSwitchPreference mFusionSwitch;
         private PreferenceCategory mFusionPads;
         private Preference mFusionState;
-        private PreferenceCategory mVibrationCategory;
         private Preference mActionHomeShort;
         private Preference mActionHomeLong;
         private Preference mActionBackShort;
@@ -98,8 +93,6 @@ public class ControllerActivity extends PartsActivity {
         private volatile boolean mFusionFetching;
         /** The rendered pad list, so a tick never rebuilds an unchanged list. */
         private String mPadSignature = "";
-        /** Rendered connected external pad rumble list. */
-        private String mRumbleSignature = "";
 
         private final Runnable mFusionTick = new Runnable() {
             @Override
@@ -254,7 +247,6 @@ public class ControllerActivity extends PartsActivity {
             fusion.addPreference(fusionFooter);
 
             showPads(null);
-            showPadRumbleSliders(null);
         }
 
         @Override
@@ -318,7 +310,6 @@ public class ControllerActivity extends PartsActivity {
                     mFusionSwitch.setChecked(FusionClient.isOn());
                     mFusionState.setSummary(FusionClient.stateText(requireContext(), status));
                     showPads(status);
-                    showPadRumbleSliders(status);
                 });
             }, "ashfall-fusion-status").start();
         }
@@ -784,12 +775,12 @@ public class ControllerActivity extends PartsActivity {
             }
         }
 
-        // ---- Vibration & rumble strength (0% - 100%, step 5%) ------------
+        // ---- Device haptics strength (0% - 100%, step 5%) -----------------
 
         private void buildVibrationCategory(PreferenceScreen screen) {
-            mVibrationCategory = new PreferenceCategory(requireContext());
-            mVibrationCategory.setTitle(R.string.controller_vibration_category);
-            screen.addPreference(mVibrationCategory);
+            final PreferenceCategory vibration = new PreferenceCategory(requireContext());
+            vibration.setTitle(R.string.controller_vibration_category);
+            screen.addPreference(vibration);
 
             final SliderPreference haptics = new SliderPreference(requireContext());
             haptics.setKey("vibrator_strength");
@@ -804,7 +795,7 @@ public class ControllerActivity extends PartsActivity {
                 Pad.setVibratorStrength(value);
                 pulseHapticsPreview();
             });
-            mVibrationCategory.addPreference(haptics);
+            vibration.addPreference(haptics);
         }
 
         private void pulseHapticsPreview() {
@@ -819,167 +810,6 @@ public class ControllerActivity extends PartsActivity {
                         .build();
                 vibrator.vibrate(VibrationEffect.createOneShot(180, 255), attrs);
             }
-        }
-
-        /** Rebuilds external controller rumble sliders only when connected pads change. */
-        private void showPadRumbleSliders(FusionClient.Status status) {
-            if (mVibrationCategory == null || getContext() == null) {
-                return;
-            }
-            final Map<String, String> pads = new LinkedHashMap<>();
-            if (status != null && status.available && status.pads != null) {
-                for (FusionClient.Pad pad : status.pads) {
-                    if (!MCU_INTERNAL_KEY.equals(pad.key)) {
-                        pads.put(pad.key, pad.name);
-                    }
-                }
-            }
-            if (pads.isEmpty()) {
-                // Also scan Android InputManager for external pads when Fusion is off.
-                final InputManager im = requireContext().getSystemService(InputManager.class);
-                if (im != null) {
-                    for (int id : im.getInputDeviceIds()) {
-                        final InputDevice dev = im.getInputDevice(id);
-                        if (dev == null || dev.isVirtual()) {
-                            continue;
-                        }
-                        if ((dev.getSources() & InputDevice.SOURCE_GAMEPAD)
-                                != InputDevice.SOURCE_GAMEPAD) {
-                            continue;
-                        }
-                        if (dev.getVendorId() == 0x2020) {
-                            continue;
-                        }
-                        final String key = String.format(Locale.US, "%04x:%04x:%s",
-                                dev.getVendorId(), dev.getProductId(),
-                                (dev.getControllerNumber() >= 0 && isBluetoothDevice(dev))
-                                        ? "bt" : "usb");
-                        if (!pads.containsKey(key)) {
-                            pads.put(key, dev.getName());
-                        }
-                    }
-                }
-            }
-
-            final StringBuilder sig = new StringBuilder();
-            for (Map.Entry<String, String> entry : pads.entrySet()) {
-                sig.append('|').append(entry.getKey()).append(':').append(entry.getValue());
-            }
-            if (sig.toString().equals(mRumbleSignature) && mVibrationCategory.getPreferenceCount() > 1) {
-                return;
-            }
-            mRumbleSignature = sig.toString();
-
-            // Preserve index 0 (the built-in device haptics strength slider).
-            for (int i = mVibrationCategory.getPreferenceCount() - 1; i >= 1; i--) {
-                mVibrationCategory.removePreference(mVibrationCategory.getPreference(i));
-            }
-
-            if (pads.isEmpty()) {
-                final Preference none = new Preference(requireContext());
-                none.setKey("pad_rumble_none");
-                none.setSelectable(false);
-                none.setIconSpaceReserved(false);
-                none.setSummary(R.string.controller_pad_rumble_none);
-                mVibrationCategory.addPreference(none);
-                return;
-            }
-
-            for (Map.Entry<String, String> entry : pads.entrySet()) {
-                final String padKey = entry.getKey();
-                final String padName = entry.getValue();
-                final SliderPreference slider = new SliderPreference(requireContext());
-                slider.setKey("pad_rumble_" + padKey);
-                slider.setTitle(getString(R.string.controller_pad_rumble_title, padName));
-                slider.setSummaryText(getString(R.string.controller_pad_rumble_summary, padKey));
-                slider.setRange(0, 100);
-                slider.setStep(Pad.VIBRATOR_STEP);
-                slider.setValue(FusionClient.rumbleFor(padKey));
-                slider.setValueFormat(getString(R.string.percent_value_format));
-                slider.setValueChangedListener((pref, value) -> {
-                    FusionClient.setRumbleFor(padKey, value);
-                    sendFusionQuiet("FUSION RUMBLE " + padKey + " " + value);
-                });
-                slider.setOnValueCommittedListener((pref, value) -> {
-                    FusionClient.setRumbleFor(padKey, value);
-                    pulsePadRumblePreview(padKey, value);
-                });
-                mVibrationCategory.addPreference(slider);
-            }
-        }
-
-        private static boolean isBluetoothDevice(InputDevice dev) {
-            if (dev.getBluetoothAddress() != null) {
-                return true;
-            }
-            final String desc = dev.getDescriptor();
-            return desc != null && desc.contains(":");
-        }
-
-        private void pulsePadRumblePreview(String padKey, int pct) {
-            new Thread(() -> {
-                boolean pulsed = false;
-                FusionClient client = null;
-                try {
-                    client = FusionClient.open();
-                    client.command("FUSION RUMBLE " + padKey + " " + pct);
-                    if (pct > 0) {
-                        client.command("FUSION TEST_RUMBLE " + padKey + " " + pct);
-                        pulsed = true;
-                    }
-                } catch (Exception ignored) {
-                    // Property is persisted; daemon adopts it on its next poll.
-                } finally {
-                    FusionClient.closeQuietly(client);
-                }
-                if (!pulsed && pct > 0) {
-                    pulseInputDeviceVibratorFallback(padKey, pct);
-                }
-            }, "ashfall-pad-rumble-test").start();
-        }
-
-        private void pulseInputDeviceVibratorFallback(String padKey, int pct) {
-            final Context ctx = getContext();
-            if (ctx == null) {
-                return;
-            }
-            final InputManager im = ctx.getSystemService(InputManager.class);
-            if (im == null) {
-                return;
-            }
-            for (int id : im.getInputDeviceIds()) {
-                final InputDevice dev = im.getInputDevice(id);
-                if (dev == null || dev.isVirtual()) {
-                    continue;
-                }
-                final String key = String.format(Locale.US, "%04x:%04x:%s",
-                        dev.getVendorId(), dev.getProductId(),
-                        (dev.getControllerNumber() >= 0 && isBluetoothDevice(dev))
-                                ? "bt" : "usb");
-                if (!padKey.equals(key)) {
-                    continue;
-                }
-                final Vibrator v = dev.getVibrator();
-                if (v != null && v.hasVibrator()) {
-                    final int amp = Math.max(1, Math.min(255, Math.round(255f * pct / 100f)));
-                    v.vibrate(VibrationEffect.createOneShot(200, amp));
-                }
-                break;
-            }
-        }
-
-        private void sendFusionQuiet(String command) {
-            new Thread(() -> {
-                FusionClient client = null;
-                try {
-                    client = FusionClient.open();
-                    client.command(command);
-                } catch (Exception ignored) {
-                    // Property is persisted; daemon adopts it on its next poll.
-                } finally {
-                    FusionClient.closeQuietly(client);
-                }
-            }, "ashfall-fusion-rumble").start();
         }
     }
 }
