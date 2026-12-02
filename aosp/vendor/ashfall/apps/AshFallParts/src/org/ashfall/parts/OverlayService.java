@@ -58,6 +58,7 @@ import org.ashfall.parts.overlay.TouchMapProfile;
 import org.ashfall.parts.overlay.TouchMapStore;
 import org.ashfall.parts.ui.Ui;
 
+import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -103,6 +104,10 @@ public class OverlayService extends Service implements DisplayManager.DisplayLis
     private GhostOverlayView mGhostView;
     @Nullable
     private ButtonMapperOverlay mEditorView;
+    @Nullable
+    private volatile TouchMapClient mNotifyClient;
+    @Nullable
+    private Thread mNotifyThread;
 
     private String mCurrentPkg = "";
     private String mLastAppliedPkg = null;
@@ -227,6 +232,7 @@ public class OverlayService extends Service implements DisplayManager.DisplayLis
         if (!mRunning) {
             mRunning = true;
             attachHandle();
+            startNotifyListener();
             if (isScreenOn()) {
                 onScreenOn();
             }
@@ -244,6 +250,7 @@ public class OverlayService extends Service implements DisplayManager.DisplayLis
     @Override
     public void onDestroy() {
         mRunning = false;
+        stopNotifyListener();
         mHandler.removeCallbacksAndMessages(null);
         OverlayConfig.setLive(false);
 
@@ -751,6 +758,70 @@ public class OverlayService extends Service implements DisplayManager.DisplayLis
             }
         }
         mEditorView = null;
+    }
+
+    // ---- Control Socket Event Listener (OVERLAY_TOGGLE) ----------------------
+
+    private void startNotifyListener() {
+        if (mNotifyThread != null) {
+            return;
+        }
+        final Thread t = new Thread(this::runNotifyLoop, "AshFallOverlayNotify");
+        t.setDaemon(true);
+        mNotifyThread = t;
+        t.start();
+    }
+
+    private void stopNotifyListener() {
+        final TouchMapClient client = mNotifyClient;
+        mNotifyClient = null;
+        if (client != null) {
+            try {
+                client.close();
+            } catch (IOException ignored) {
+            }
+        }
+        final Thread t = mNotifyThread;
+        mNotifyThread = null;
+        if (t != null) {
+            t.interrupt();
+        }
+    }
+
+    private void runNotifyLoop() {
+        while (mRunning) {
+            TouchMapClient client = null;
+            try {
+                client = TouchMapClient.open();
+                mNotifyClient = client;
+                client.command("NOTIFY ON");
+                client.setTimeoutMs(0);
+                while (mRunning) {
+                    final String pkt = client.readPacket();
+                    if ("EVENT OVERLAY_TOGGLE".equals(pkt)) {
+                        mHandler.post(this::toggleDrawerInternal);
+                    }
+                }
+            } catch (IOException e) {
+                if (mRunning) {
+                    try {
+                        Thread.sleep(1500L);
+                    } catch (InterruptedException ie) {
+                        break;
+                    }
+                }
+            } finally {
+                if (mNotifyClient == client) {
+                    mNotifyClient = null;
+                }
+                if (client != null) {
+                    try {
+                        client.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+        }
     }
 
     // ---- Helpers & Notification ----------------------------------------------
