@@ -18,8 +18,6 @@ package org.ashfall.parts;
 
 import android.app.AlertDialog;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.text.InputType;
 import android.widget.EditText;
 import android.widget.Toast;
@@ -64,12 +62,9 @@ public class PresetActivity extends PartsActivity {
         return new PresetListFragment();
     }
 
-    /** Opens the per-preset editor on top of the list. */
+    /** Opens the per-preset editor activity on top of the list. */
     private void openEditor(String presetId) {
-        getSupportFragmentManager().beginTransaction()
-                .replace(R.id.parts_fragment, PresetEditFragment.newInstance(presetId))
-                .addToBackStack(null)
-                .commit();
+        startActivity(PresetEditActivity.intent(this, presetId));
     }
 
     // ---------------------------------------------------------------------
@@ -238,12 +233,7 @@ public class PresetActivity extends PartsActivity {
             final String id = getArguments() == null ? null : getArguments().getString(ARG_ID);
             mPreset = id == null ? null : mStore.byId(id);
             if (mPreset == null || mPreset.id.equals(PresetStore.ID_OFF)) {
-                // The preset was deleted (e.g. by another window) between the
-                // list and this screen, or Off slipped in.  Popping the back
-                // stack is illegal inside onCreatePreferences (the transaction
-                // is still being executed), so do it on the next message.
-                new Handler(Looper.getMainLooper())
-                        .post(() -> getParentFragmentManager().popBackStack());
+                requireActivity().finish();
                 setPreferenceScreen(getPreferenceManager()
                         .createPreferenceScreen(requireContext()));
                 return;
@@ -269,16 +259,16 @@ public class PresetActivity extends PartsActivity {
         @Override
         public void onResume() {
             super.onResume();
-            ((PresetActivity) requireActivity())
-                    .setTitle(R.string.preset_editor_edit_title);
             if (mPreset == null) {
                 return;
             }
-            if (mStore.byId(mPreset.id) == null) {
+            final Preset stored = mStore.byId(mPreset.id);
+            if (stored == null) {
                 // Deleted while this screen was open; the list is underneath.
-                getParentFragmentManager().popBackStack();
+                requireActivity().finish();
                 return;
             }
+            mPreset = stored;
             syncControls();
         }
 
@@ -366,7 +356,7 @@ public class PresetActivity extends PartsActivity {
                             Toast.LENGTH_SHORT).show();
                     return true;
                 }
-                ((PresetActivity) requireActivity()).openEditor(copy.id);
+                startActivity(PresetEditActivity.intent(requireContext(), copy.id));
                 return true;
             });
             screen.addPreference(duplicate);
@@ -584,7 +574,7 @@ public class PresetActivity extends PartsActivity {
                     .setNegativeButton(R.string.cancel, null)
                     .setPositiveButton(R.string.delete, (dialog, which) -> {
                         mStore.delete(mPreset);
-                        getParentFragmentManager().popBackStack();
+                        requireActivity().finish();
                     })
                     .show();
         }
