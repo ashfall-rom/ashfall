@@ -225,6 +225,8 @@ struct pad_handle {
     struct ff_relay ff[FUSION_FF_MAX];
     int applied_rumble_pct;
     bool has_ff_gain;
+    int hidraw_fd;
+    bool hidraw_checked;
     /* Pass-through shadow (#250): valid while pointer.on and fusion off. */
     int shadow_fd;
     char shadow_node[64];
@@ -254,6 +256,7 @@ struct daemon {
     int notify_fd; /* inotify watch on /dev/input */
     int rumble_test_fd;
     bool rumble_test_owned;
+    bool rumble_test_hidraw;
     int rumble_test_eff_id;
     int64_t rumble_test_stop_ms;
 
@@ -652,6 +655,7 @@ static void pad_release_fd(struct pad_handle *pad)
     memset(pad, 0, sizeof(*pad));
     pad->fd = -1;
     pad->shadow_fd = -1;
+    pad->hidraw_fd = -1;
 }
 
 /* The event node of one of our own shadows must never be opened as a pad: it
@@ -1244,8 +1248,13 @@ static void pad_drop(struct daemon *d, int slot, const char *reason)
         }
         d->rumble_test_fd = -1;
         d->rumble_test_owned = false;
+        d->rumble_test_hidraw = false;
         d->rumble_test_eff_id = -1;
         d->rumble_test_stop_ms = 0;
+    }
+    if (pad->hidraw_fd >= 0) {
+        close(pad->hidraw_fd);
+        pad->hidraw_fd = -1;
     }
     /* A pad unplugged mid-press releases everything, including the pointer
      * buttons it held: the shared bus only lifts the device's button when no
@@ -1274,6 +1283,7 @@ static void pad_drop(struct daemon *d, int slot, const char *reason)
     memset(pad, 0, sizeof(*pad));
     pad->fd = -1;
     pad->shadow_fd = -1;
+    pad->hidraw_fd = -1;
 }
 
 static void pad_drop_all(struct daemon *d)
@@ -1382,6 +1392,7 @@ static void pad_scan(struct daemon *d)
             memset(handle, 0, sizeof(*handle));
             handle->fd = fd;
             handle->shadow_fd = -1;
+            handle->hidraw_fd = -1;
             handle->writable = writable;
             handle->applied_rumble_pct = -1;
             handle->has_ff_gain = probe.has_ff_gain;
@@ -1445,6 +1456,7 @@ static void pad_scan(struct daemon *d)
         memset(handle, 0, sizeof(*handle));
         handle->fd = fd;
         handle->shadow_fd = -1;
+        handle->hidraw_fd = -1;
         handle->writable = writable;
         handle->applied_rumble_pct = -1;
         handle->has_ff_gain = probe.has_ff_gain;
@@ -1668,11 +1680,144 @@ static int pad_effect(struct pad_handle *pad, const struct ff_effect *src,
  * Pointer owns it, or opens the matching /dev/input/event* node read-write
  * without grabbing when Fusion is off, and cleans up after 210 ms.
  */
+static bool hidraw_send_pid05(int fd, int left_pct, int right_pct)
+{
+    uint8_t pkt[5];
+
+    if (left_pct < 0)
+        left_pct = 0;
+    else if (left_pct > 100)
+        left_pct = 100;
+    if (right_pct < 0)
+        right_pct = 0;
+    else if (right_pct > 100)
+        right_pct = 100;
+    pkt[0] = 0x05;
+    pkt[1] = (uint8_t)left_pct;
+    pkt[2] = (uint8_t)right_pct;
+    pkt[3] = 0x00;
+    pkt[4] = 0x00;
+    return write(fd, pkt, sizeof(pkt)) == (ssize_t)sizeof(pkt);
+}
+
+static bool hidraw_supports_pid05(const char *hidraw_name)
+{
+    static const uint8_t pat[] = {
+        0x85, 0x05, 0x15, 0x00, 0x25, 0x64, 0x75, 0x08, 0x95, 0x04, 0x91, 0x02
+    };
+    char path[128];
+    uint8_t desc[512];
+    int fd;
+    ssize_t n;
+    bool has_pid = false;
+
+    snprintf(path, sizeof(path), "/sys/class/hidraw/%s/device/report_descriptor",
+             hidraw_name);
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    n = read(fd, desc, sizeof(desc));
+    close(fd);
+    if (n < (ssize_t)sizeof(pat) + 2)
+        return false;
+    for (ssize_t i = 0; i + 1 < n; i++) {
+        if (desc[i] == 0x05 && desc[i + 1] == 0x0f) {
+            has_pid = true;
+            break;
+        }
+    }
+    if (!has_pid)
+        return false;
+    for (ssize_t i = 0; i + (ssize_t)sizeof(pat) <= n; i++) {
+        if (memcmp(desc + i, pat, sizeof(pat)) == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool read_hidraw_pad_key(const char *hidraw_name, char *out, size_t out_sz)
+{
+    char path[128];
+    char buf[512];
+    int fd;
+    ssize_t n;
+    char *line;
+    char *save = NULL;
+
+    snprintf(path, sizeof(path), "/sys/class/hidraw/%s/device/uevent",
+             hidraw_name);
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0)
+        return false;
+    buf[n] = '\0';
+    for (line = strtok_r(buf, "\n", &save); line;
+         line = strtok_r(NULL, "\n", &save)) {
+        unsigned int bus = 0, vid = 0, pid = 0;
+
+        if (sscanf(line, "HID_ID=%x:%x:%x", &bus, &vid, &pid) == 3) {
+            enum fusion_connection conn =
+                (bus == BUS_BLUETOOTH) ? FUSION_CONN_BT : FUSION_CONN_USB;
+
+            fusion_key_format((uint16_t)vid, (uint16_t)pid, conn, out, out_sz);
+            return true;
+        }
+    }
+    return false;
+}
+
+static int find_pad_hidraw_fd(const char *key)
+{
+    DIR *dir = opendir("/sys/class/hidraw");
+    struct dirent *entry;
+    int fallback_fd = -1;
+    char prefix[16];
+
+    if (!dir || !key || !key[0])
+        return -1;
+    memset(prefix, 0, sizeof(prefix));
+    if (strlen(key) >= 9 && key[4] == ':' && key[9] == ':')
+        memcpy(prefix, key, 10);
+
+    for (entry = readdir(dir); entry; entry = readdir(dir)) {
+        char cand[FUSION_KEY_MAX];
+        char devnode[64];
+        int fd;
+
+        if (strncmp(entry->d_name, "hidraw", 6) != 0)
+            continue;
+        if (!read_hidraw_pad_key(entry->d_name, cand, sizeof(cand)))
+            continue;
+        if (!hidraw_supports_pid05(entry->d_name))
+            continue;
+        snprintf(devnode, sizeof(devnode), "/dev/%s", entry->d_name);
+        if (!strcmp(cand, key)) {
+            fd = open(devnode, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+            if (fd >= 0) {
+                if (fallback_fd >= 0)
+                    close(fallback_fd);
+                closedir(dir);
+                return fd;
+            }
+        } else if (prefix[0] && strncmp(cand, prefix, 10) == 0 &&
+                   fallback_fd < 0) {
+            fallback_fd = open(devnode, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        }
+    }
+    closedir(dir);
+    return fallback_fd;
+}
+
 static void rumble_test_stop(struct daemon *d)
 {
     if (!d || d->rumble_test_fd < 0)
         return;
-    if (d->rumble_test_eff_id >= 0) {
+    if (d->rumble_test_hidraw) {
+        hidraw_send_pid05(d->rumble_test_fd, 0, 0);
+    } else if (d->rumble_test_eff_id >= 0) {
         struct input_event ev;
 
         memset(&ev, 0, sizeof(ev));
@@ -1686,6 +1831,7 @@ static void rumble_test_stop(struct daemon *d)
         close(d->rumble_test_fd);
     d->rumble_test_fd = -1;
     d->rumble_test_owned = false;
+    d->rumble_test_hidraw = false;
     d->rumble_test_eff_id = -1;
     d->rumble_test_stop_ms = 0;
 }
@@ -1806,44 +1952,70 @@ static bool on_rumble_test(struct input_ctx *ctx, const char *key, int pct)
     }
     if (fd < 0) {
         fd = find_ungrabbed_pad_fd(key, &has_gain);
-        if (fd < 0) {
-            ah_logf(AH_LOG_WARN, "fusion: test rumble %s: pad not found", key);
+        if (fd >= 0) {
+            owned = true;
+            if (has_gain) {
+                memset(&ev, 0, sizeof(ev));
+                ev.type = EV_FF;
+                ev.code = FF_GAIN;
+                ev.value = (pct >= 100) ? 0xffff : (pct * 0xffff) / 100;
+                write(fd, &ev, sizeof(ev));
+            }
+        }
+    }
+    if (fd >= 0 && upload_test_ff_effect(fd, pct, &effect)) {
+        memset(&ev, 0, sizeof(ev));
+        ev.type = EV_FF;
+        ev.code = (uint16_t)effect.id;
+        ev.value = 1;
+        if (write(fd, &ev, sizeof(ev)) < 0) {
+            ah_logf(AH_LOG_WARN, "fusion: test rumble %s EV_FF: %s", key,
+                    strerror(errno));
+            ioctl(fd, EVIOCRMFF, effect.id);
+            if (owned)
+                close(fd);
             return false;
         }
-        owned = true;
-        if (has_gain) {
-            memset(&ev, 0, sizeof(ev));
-            ev.type = EV_FF;
-            ev.code = FF_GAIN;
-            ev.value = (pct >= 100) ? 0xffff : (pct * 0xffff) / 100;
-            write(fd, &ev, sizeof(ev));
+        d->rumble_test_fd = fd;
+        d->rumble_test_owned = owned;
+        d->rumble_test_hidraw = false;
+        d->rumble_test_eff_id = effect.id;
+        d->rumble_test_stop_ms = ah_now_ms() + 210;
+        ah_logf(AH_LOG_INFO, "fusion: test rumble %s at %d%% (evdev)", key, pct);
+        return true;
+    }
+
+    if (owned && fd >= 0)
+        close(fd);
+    {
+        int hid_fd = find_pad_hidraw_fd(key);
+
+        if (hid_fd >= 0 && hidraw_send_pid05(hid_fd, pct, pct)) {
+            d->rumble_test_fd = hid_fd;
+            d->rumble_test_owned = true;
+            d->rumble_test_hidraw = true;
+            d->rumble_test_eff_id = -1;
+            d->rumble_test_stop_ms = ah_now_ms() + 210;
+            ah_logf(AH_LOG_INFO, "fusion: test rumble %s at %d%% (hidraw)",
+                    key, pct);
+            return true;
         }
+        if (hid_fd >= 0)
+            close(hid_fd);
     }
-    if (!upload_test_ff_effect(fd, pct, &effect)) {
-        ah_logf(AH_LOG_WARN, "fusion: test rumble %s EVIOCSFF: %s", key,
-                strerror(errno));
-        if (owned)
-            close(fd);
-        return false;
-    }
-    memset(&ev, 0, sizeof(ev));
-    ev.type = EV_FF;
-    ev.code = (uint16_t)effect.id;
-    ev.value = 1;
-    if (write(fd, &ev, sizeof(ev)) < 0) {
-        ah_logf(AH_LOG_WARN, "fusion: test rumble %s EV_FF: %s", key,
-                strerror(errno));
-        ioctl(fd, EVIOCRMFF, effect.id);
-        if (owned)
-            close(fd);
-        return false;
-    }
-    d->rumble_test_fd = fd;
-    d->rumble_test_owned = owned;
-    d->rumble_test_eff_id = effect.id;
-    d->rumble_test_stop_ms = ah_now_ms() + 210;
-    ah_logf(AH_LOG_INFO, "fusion: test rumble %s at %d%%", key, pct);
-    return true;
+    ah_logf(AH_LOG_WARN, "fusion: test rumble %s: rumble unavailable", key);
+    return false;
+}
+
+static int hidraw_scale_0_100(uint16_t mag, int pct)
+{
+    uint16_t scaled = scale_ff_u16(mag, pct);
+    int out;
+
+    if (scaled == 0)
+        return 0;
+    out = (int)(((uint32_t)scaled * 100u + 32767u) / 65535u);
+    return out < 1 ? 1 : (out > 100 ? 100 : out);
 }
 
 static void ff_relay(struct daemon *d, int id, int value)
@@ -1873,11 +2045,39 @@ static void ff_relay(struct daemon *d, int id, int value)
                     write(pad->fd, &ev, sizeof(ev));
                 }
             }
+            if (pad->hidraw_fd >= 0)
+                hidraw_send_pid05(pad->hidraw_fd, 0, 0);
+            continue;
+        }
+        if (pad->hidraw_fd >= 0) {
+            if (src->type == FF_RUMBLE) {
+                hidraw_send_pid05(
+                    pad->hidraw_fd,
+                    hidraw_scale_0_100(src->u.rumble.strong_magnitude, pct),
+                    hidraw_scale_0_100(src->u.rumble.weak_magnitude, pct));
+            } else {
+                hidraw_send_pid05(pad->hidraw_fd, pct, pct);
+            }
             continue;
         }
         pad_id = pad_effect(pad, src, pct);
-        if (pad_id < 0)
+        if (pad_id < 0) {
+            if (!pad->hidraw_checked) {
+                pad->hidraw_checked = true;
+                pad->hidraw_fd = find_pad_hidraw_fd(pad->key);
+            }
+            if (pad->hidraw_fd >= 0) {
+                if (src->type == FF_RUMBLE) {
+                    hidraw_send_pid05(
+                        pad->hidraw_fd,
+                        hidraw_scale_0_100(src->u.rumble.strong_magnitude, pct),
+                        hidraw_scale_0_100(src->u.rumble.weak_magnitude, pct));
+                } else {
+                    hidraw_send_pid05(pad->hidraw_fd, pct, pct);
+                }
+            }
             continue;
+        }
         memset(&ev, 0, sizeof(ev));
         ev.type = EV_FF;
         ev.code = (uint16_t)pad_id;
