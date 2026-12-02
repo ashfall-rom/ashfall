@@ -19,6 +19,7 @@ package org.ashfall.parts;
 import android.app.AlertDialog;
 import android.os.Bundle;
 import android.text.InputType;
+import android.view.View;
 import android.widget.EditText;
 import android.widget.Toast;
 
@@ -31,6 +32,8 @@ import androidx.preference.PreferenceScreen;
 import org.ashfall.parts.hw.Fan;
 import org.ashfall.parts.hw.Preset;
 import org.ashfall.parts.hw.PresetStore;
+import org.ashfall.parts.ui.PresetListRowPreference;
+import org.ashfall.parts.ui.PresetOverviewPreference;
 import org.ashfall.parts.ui.SliderPreference;
 import org.ashfall.parts.ui.Ui;
 
@@ -75,9 +78,8 @@ public class PresetActivity extends PartsActivity {
     public static class PresetListFragment extends PreferenceFragmentCompat {
 
         private PresetStore mStore;
-        private PreferenceCategory mCategory;
-        private Preference mAddRow;
-        private Preference mResetRow;
+        private PreferenceCategory mPresetsCategory;
+        private PreferenceCategory mManageCategory;
         private boolean mFirstResume = true;
 
         @Override
@@ -86,14 +88,22 @@ public class PresetActivity extends PartsActivity {
             final PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(
                     requireContext());
 
-            mCategory = new PreferenceCategory(requireContext());
-            mCategory.setTitle(R.string.presets_title);
-            screen.addPreference(mCategory);
+            mPresetsCategory = new PreferenceCategory(requireContext());
+            mPresetsCategory.setKey("fan_presets_list");
+            mPresetsCategory.setTitle(R.string.preset_list_category);
+            mPresetsCategory.setIconSpaceReserved(false);
+            screen.addPreference(mPresetsCategory);
+
+            mManageCategory = new PreferenceCategory(requireContext());
+            mManageCategory.setKey("fan_presets_manage");
+            mManageCategory.setTitle(R.string.preset_manage_category);
+            mManageCategory.setIconSpaceReserved(false);
+            screen.addPreference(mManageCategory);
 
             final Preference add = new Preference(requireContext());
             add.setKey("preset_add");
             add.setTitle(R.string.fan_new_preset);
-            add.setIcon(R.drawable.ic_ashfall_fan);
+            add.setIconSpaceReserved(false);
             add.setOnPreferenceClickListener(preference -> {
                 final Preset preset = mStore.add(
                         mStore.newPresetName(requireContext()), Preset.MODE_SMART,
@@ -107,11 +117,13 @@ public class PresetActivity extends PartsActivity {
                 ((PresetActivity) requireActivity()).openEditor(preset.id);
                 return true;
             });
+            mManageCategory.addPreference(add);
 
             final Preference reset = new Preference(requireContext());
             reset.setKey("preset_reset");
             reset.setTitle(R.string.preset_reset_title);
             reset.setSummary(R.string.preset_reset_summary);
+            reset.setIconSpaceReserved(false);
             reset.setOnPreferenceClickListener(preference -> {
                 new AlertDialog.Builder(requireContext())
                         .setTitle(R.string.preset_reset_title)
@@ -124,13 +136,18 @@ public class PresetActivity extends PartsActivity {
                         .show();
                 return true;
             });
+            mManageCategory.addPreference(reset);
 
-            mAddRow = add;
-            mResetRow = reset;
             // Build the dynamic rows before the screen is attached, and rebuild
             // only after returning from the editor (see onResume).
             rebuild();
             setPreferenceScreen(screen);
+        }
+
+        @Override
+        public void onViewCreated(View view, Bundle savedInstanceState) {
+            super.onViewCreated(view, savedInstanceState);
+            Ui.extendDpadFocusRange(getListView());
         }
 
         @Override
@@ -146,25 +163,22 @@ public class PresetActivity extends PartsActivity {
         }
 
         private void rebuild() {
-            if (mCategory == null) {
+            if (mPresetsCategory == null) {
                 return;
             }
             final Preset active = Fan.activePreset(mStore);
             final String activeId = active == null ? null : active.id;
-            mCategory.removeAll();
+            mPresetsCategory.removeAll();
             for (Preset preset : mStore.all()) {
-                final Preference row = new Preference(requireContext());
+                final PresetListRowPreference row = new PresetListRowPreference(requireContext());
                 row.setKey("preset_row_" + preset.id);
                 row.setTitle(Ui.presetName(requireContext(), preset));
-                final String mode = Ui.presetModeSummary(requireContext(), preset);
-                String summary = preset.builtin
-                        ? getString(R.string.preset_builtin_summary, mode)
-                        : getString(R.string.preset_user_summary,
-                                getString(R.string.fan_preset_none_custom), mode);
-                if (preset.id.equals(activeId)) {
-                    summary = getString(R.string.preset_editor_active_note) + "\n" + summary;
-                }
-                row.setSummary(summary);
+                row.setStatus(preset.builtin, preset.id.equals(activeId));
+                row.setSpecs(
+                        getString(R.string.preset_spec_mode),
+                        Ui.modeName(requireContext(), preset.mode),
+                        getString(R.string.preset_spec_profile),
+                        fanProfileValue(preset));
                 row.setOnPreferenceClickListener(preference -> {
                     if (preset.id.equals(PresetStore.ID_OFF)) {
                         // Off is the fan state, not an editable preset: a tap
@@ -176,19 +190,22 @@ public class PresetActivity extends PartsActivity {
                     }
                     return true;
                 });
-                mCategory.addPreference(row);
+                mPresetsCategory.addPreference(row);
             }
-            // Same ordering caveat as the Fan page: these rows are reused, so
-            // reset their order before re-adding or they sort above the preset
-            // rows that were just created.
-            if (mAddRow != null) {
-                mAddRow.setOrder(Preference.DEFAULT_ORDER);
-                mCategory.addPreference(mAddRow);
+        }
+
+        private String fanProfileValue(Preset preset) {
+            if (Preset.MODE_OFF.equals(preset.mode)) {
+                return getString(R.string.preset_fan_profile_off);
             }
-            if (mResetRow != null) {
-                mResetRow.setOrder(Preference.DEFAULT_ORDER);
-                mCategory.addPreference(mResetRow);
+            if (Preset.MODE_MANUAL.equals(preset.mode)) {
+                return getString(R.string.percent_value, preset.manualPct);
             }
+            if (Preset.MODE_SMART.equals(preset.mode)) {
+                return getString(R.string.preset_fan_curve_points,
+                        preset.parsedCurve().size());
+            }
+            return getString(R.string.preset_fan_profile_auto);
         }
 
         /** Applies a preset and remembers it for the Fan page switch. */
@@ -214,10 +231,12 @@ public class PresetActivity extends PartsActivity {
 
         private PresetStore mStore;
         private Preset mPreset;
-        private PreferenceCategory mHeader;
+        private PresetOverviewPreference mOverview;
         private Preference mMode;
         private SliderPreference mManual;
         private Preference mCurve;
+        private Preference mApply;
+        private Preference mRename;
 
         static PresetEditFragment newInstance(String presetId) {
             final PresetEditFragment fragment = new PresetEditFragment();
@@ -242,18 +261,19 @@ public class PresetActivity extends PartsActivity {
             final PreferenceScreen screen = getPreferenceManager().createPreferenceScreen(
                     requireContext());
 
-            addHeader(screen);
-            addModeRow(screen);
-            addManualRow(screen);
-            addCurveRow(screen);
-            addApplyRow(screen);
-            addDuplicateRow(screen);
-            addResetRow(screen);
-            addRenameRow(screen);
-            addDeleteRow(screen);
+            addOverviewCategory(screen);
+            addTuningCategory(screen);
+            addActionsCategory(screen);
+            addManageCategory(screen);
 
             syncControls();
             setPreferenceScreen(screen);
+        }
+
+        @Override
+        public void onViewCreated(View view, Bundle savedInstanceState) {
+            super.onViewCreated(view, savedInstanceState);
+            Ui.extendDpadFocusRange(getListView());
         }
 
         @Override
@@ -276,37 +296,40 @@ public class PresetActivity extends PartsActivity {
         // Rows
         // -----------------------------------------------------------------
 
-        private void addHeader(PreferenceScreen screen) {
+        private void addOverviewCategory(PreferenceScreen screen) {
             final PreferenceCategory category = new PreferenceCategory(requireContext());
             category.setKey("preset_editor_header");
-            category.setTitle(Ui.presetName(requireContext(), mPreset));
-            mHeader = category;
+            category.setTitle(R.string.preset_editor_overview_category);
+            category.setIconSpaceReserved(false);
             screen.addPreference(category);
 
-            final Preference summary = new Preference(requireContext());
-            summary.setKey("preset_editor_values");
-            summary.setTitle(R.string.preset_editor_values_title);
-            summary.setSelectable(false);
-            summary.setSummary(summaryText());
-            category.addPreference(summary);
+            mOverview = new PresetOverviewPreference(requireContext());
+            mOverview.setKey("preset_editor_values");
+            category.addPreference(mOverview);
         }
 
-        private void addModeRow(PreferenceScreen screen) {
+        private void addTuningCategory(PreferenceScreen screen) {
+            final PreferenceCategory tuning = new PreferenceCategory(requireContext());
+            tuning.setKey("preset_editor_tuning");
+            tuning.setTitle(R.string.preset_fan_tuning_category);
+            tuning.setIconSpaceReserved(false);
+            screen.addPreference(tuning);
+
             mMode = new Preference(requireContext());
             mMode.setKey("preset_editor_mode");
             mMode.setTitle(R.string.preset_editor_mode_title);
+            mMode.setIcon(R.drawable.ic_preset_mode);
             mMode.setSummary(Ui.modeName(requireContext(), mPreset.mode));
             mMode.setOnPreferenceClickListener(preference -> {
                 showModeDialog();
                 return true;
             });
-            screen.addPreference(mMode);
-        }
+            tuning.addPreference(mMode);
 
-        private void addManualRow(PreferenceScreen screen) {
             mManual = new SliderPreference(requireContext());
             mManual.setKey("preset_editor_manual");
             mManual.setTitle(R.string.preset_editor_manual_title);
+            mManual.setIcon(R.drawable.ic_preset_manual);
             mManual.setRange(0, 100);
             mManual.setValueFormat(getString(R.string.percent_value_format));
             mManual.setValue(mPreset.manualPct);
@@ -314,41 +337,46 @@ public class PresetActivity extends PartsActivity {
                 mPreset.manualPct = value;
                 commit();
             });
-            screen.addPreference(mManual);
-        }
+            tuning.addPreference(mManual);
 
-        private void addCurveRow(PreferenceScreen screen) {
             mCurve = new Preference(requireContext());
             mCurve.setKey("preset_editor_curve");
             mCurve.setTitle(R.string.fan_curve_title);
+            mCurve.setIcon(R.drawable.ic_preset_curve);
             mCurve.setSummary(getString(R.string.fan_preset_curve_summary,
                     mPreset.parsedCurve().size()));
             mCurve.setOnPreferenceClickListener(preference -> {
                 startActivity(CurveActivity.intent(requireContext(), mPreset.id));
                 return true;
             });
-            screen.addPreference(mCurve);
+            tuning.addPreference(mCurve);
         }
 
-        private void addApplyRow(PreferenceScreen screen) {
-            final Preference apply = new Preference(requireContext());
-            apply.setKey("preset_editor_apply");
-            apply.setTitle(R.string.preset_editor_apply_title);
-            apply.setOnPreferenceClickListener(preference -> {
+        private void addActionsCategory(PreferenceScreen screen) {
+            final PreferenceCategory actions = new PreferenceCategory(requireContext());
+            actions.setKey("preset_editor_actions");
+            actions.setTitle(R.string.preset_actions_category);
+            actions.setIconSpaceReserved(false);
+            screen.addPreference(actions);
+
+            mApply = new Preference(requireContext());
+            mApply.setKey("preset_editor_apply");
+            mApply.setTitle(R.string.preset_editor_apply_title);
+            mApply.setIcon(R.drawable.ic_preset_apply);
+            mApply.setOnPreferenceClickListener(preference -> {
                 applyPreset();
                 Toast.makeText(requireContext(), R.string.preset_editor_applied,
                         Toast.LENGTH_SHORT).show();
-                updateApplyRow(preference);
+                syncControls();
                 return true;
             });
-            screen.addPreference(apply);
-        }
+            actions.addPreference(mApply);
 
-        private void addDuplicateRow(PreferenceScreen screen) {
             final Preference duplicate = new Preference(requireContext());
             duplicate.setKey("preset_editor_duplicate");
             duplicate.setTitle(R.string.duplicate);
             duplicate.setSummary(R.string.preset_editor_duplicate_summary);
+            duplicate.setIcon(R.drawable.ic_preset_duplicate);
             duplicate.setOnPreferenceClickListener(preference -> {
                 final Preset copy = mStore.duplicate(mPreset);
                 if (copy == null) {
@@ -359,57 +387,61 @@ public class PresetActivity extends PartsActivity {
                 startActivity(PresetEditActivity.intent(requireContext(), copy.id));
                 return true;
             });
-            screen.addPreference(duplicate);
-        }
+            actions.addPreference(duplicate);
 
-        private void addResetRow(PreferenceScreen screen) {
-            if (!PresetStore.isStockId(mPreset.id)) {
-                return;
-            }
-            final Preference reset = new Preference(requireContext());
-            reset.setKey("preset_editor_reset");
-            reset.setTitle(R.string.preset_editor_reset_one_title);
-            reset.setSummary(R.string.preset_editor_reset_one_summary);
-            reset.setOnPreferenceClickListener(preference -> {
-                if (!mStore.resetPreset(mPreset)) {
+            if (PresetStore.isStockId(mPreset.id)) {
+                final Preference reset = new Preference(requireContext());
+                reset.setKey("preset_editor_reset");
+                reset.setTitle(R.string.preset_editor_reset_one_title);
+                reset.setSummary(R.string.preset_editor_reset_one_summary);
+                reset.setIcon(R.drawable.ic_preset_reset);
+                reset.setOnPreferenceClickListener(preference -> {
+                    if (!mStore.resetPreset(mPreset)) {
+                        return true;
+                    }
+                    // A deleted stock id is re-created, so pick the stored object.
+                    final Preset stored = mStore.byId(mPreset.id);
+                    if (stored != null) {
+                        mPreset = stored;
+                    }
+                    if (isActive()) {
+                        Fan.apply(mPreset);
+                    }
+                    syncControls();
                     return true;
-                }
-                // A deleted stock id is re-created, so pick the stored object.
-                final Preset stored = mStore.byId(mPreset.id);
-                if (stored != null) {
-                    mPreset = stored;
-                }
-                if (isActive()) {
-                    Fan.apply(mPreset);
-                }
-                syncControls();
-                return true;
-            });
-            screen.addPreference(reset);
+                });
+                actions.addPreference(reset);
+            }
         }
 
-        private void addRenameRow(PreferenceScreen screen) {
-            final Preference rename = new Preference(requireContext());
-            rename.setKey("preset_editor_rename");
-            rename.setTitle(R.string.rename);
-            rename.setSummary(mPreset.name);
-            rename.setOnPreferenceClickListener(preference -> {
+        private void addManageCategory(PreferenceScreen screen) {
+            final PreferenceCategory manage = new PreferenceCategory(requireContext());
+            manage.setKey("preset_editor_manage");
+            manage.setTitle(R.string.preset_manage_category);
+            manage.setIconSpaceReserved(false);
+            screen.addPreference(manage);
+
+            mRename = new Preference(requireContext());
+            mRename.setKey("preset_editor_rename");
+            mRename.setTitle(R.string.rename);
+            mRename.setSummary(mPreset.name);
+            mRename.setIcon(R.drawable.ic_preset_rename);
+            mRename.setOnPreferenceClickListener(preference -> {
                 showRenameDialog();
                 return true;
             });
-            screen.addPreference(rename);
-        }
+            manage.addPreference(mRename);
 
-        private void addDeleteRow(PreferenceScreen screen) {
             final Preference delete = new Preference(requireContext());
             delete.setKey("preset_editor_delete");
             delete.setTitle(R.string.delete);
             delete.setSummary(R.string.preset_editor_delete_summary);
+            delete.setIcon(R.drawable.ic_preset_delete);
             delete.setOnPreferenceClickListener(preference -> {
                 confirmDelete();
                 return true;
             });
-            screen.addPreference(delete);
+            manage.addPreference(delete);
         }
 
         // -----------------------------------------------------------------
@@ -439,33 +471,44 @@ public class PresetActivity extends PartsActivity {
             syncControls();
         }
 
-        /** The read-only "mode / manual % / curve" line. */
-        private String summaryText() {
-            final StringBuilder summary =
-                    new StringBuilder(Ui.modeName(requireContext(), mPreset.mode));
-            if (Preset.MODE_MANUAL.equals(mPreset.mode)) {
-                summary.append('\n').append(getString(R.string.fan_preset_manual_summary,
-                        mPreset.manualPct));
-            } else if (Preset.MODE_SMART.equals(mPreset.mode)) {
-                summary.append('\n').append(getString(R.string.fan_preset_curve_summary,
-                        mPreset.parsedCurve().size()));
-            }
-            return summary.toString();
-        }
-
         private void syncControls() {
             if (mPreset == null) {
                 return;
             }
-            if (mHeader != null) {
-                mHeader.setTitle(Ui.presetName(requireContext(), mPreset));
-            }
-            final Preference values = findPreference("preset_editor_values");
-            if (values != null) {
-                values.setSummary(summaryText());
-            }
+            final boolean active = isActive();
             final boolean manualMode = Preset.MODE_MANUAL.equals(mPreset.mode);
             final boolean smartMode = Preset.MODE_SMART.equals(mPreset.mode);
+            if (mOverview != null) {
+                final PresetOverviewPreference.Row statusRow = new PresetOverviewPreference.Row(
+                        getString(R.string.preset_spec_status),
+                        getString(active
+                                ? R.string.preset_badge_active : R.string.preset_badge_inactive),
+                        active);
+                final PresetOverviewPreference.Row originRow = new PresetOverviewPreference.Row(
+                        getString(R.string.preset_spec_origin),
+                        getString(mPreset.builtin
+                                ? R.string.preset_badge_builtin : R.string.preset_badge_custom));
+                final PresetOverviewPreference.Row modeRow = new PresetOverviewPreference.Row(
+                        getString(R.string.preset_spec_mode),
+                        Ui.modeName(requireContext(), mPreset.mode));
+                if (manualMode) {
+                    mOverview.setOverview(Ui.presetName(requireContext(), mPreset),
+                            mPreset.builtin, active, statusRow, originRow, modeRow,
+                            new PresetOverviewPreference.Row(
+                                    getString(R.string.preset_spec_profile),
+                                    getString(R.string.percent_value, mPreset.manualPct)));
+                } else if (smartMode) {
+                    mOverview.setOverview(Ui.presetName(requireContext(), mPreset),
+                            mPreset.builtin, active, statusRow, originRow, modeRow,
+                            new PresetOverviewPreference.Row(
+                                    getString(R.string.preset_spec_curve),
+                                    getString(R.string.preset_fan_curve_points,
+                                            mPreset.parsedCurve().size())));
+                } else {
+                    mOverview.setOverview(Ui.presetName(requireContext(), mPreset),
+                            mPreset.builtin, active, statusRow, originRow, modeRow);
+                }
+            }
             if (mMode != null) {
                 mMode.setSummary(Ui.modeName(requireContext(), mPreset.mode));
             }
@@ -479,13 +522,11 @@ public class PresetActivity extends PartsActivity {
                 mCurve.setSummary(getString(R.string.fan_preset_curve_summary,
                         mPreset.parsedCurve().size()));
             }
-            final Preference rename = findPreference("preset_editor_rename");
-            if (rename != null) {
-                rename.setSummary(mPreset.name);
+            if (mRename != null) {
+                mRename.setSummary(mPreset.name);
             }
-            final Preference apply = findPreference("preset_editor_apply");
-            if (apply != null) {
-                updateApplyRow(apply);
+            if (mApply != null) {
+                updateApplyRow(mApply);
             }
         }
 

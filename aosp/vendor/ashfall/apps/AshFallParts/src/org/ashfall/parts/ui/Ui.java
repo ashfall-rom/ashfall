@@ -17,22 +17,30 @@
 package org.ashfall.parts.ui;
 
 import android.content.Context;
+import android.graphics.drawable.Drawable;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.widget.ImageView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 import org.ashfall.parts.R;
 import org.ashfall.parts.hw.Curve;
 import org.ashfall.parts.hw.Led;
+import org.ashfall.parts.hw.PowerPreset;
+import org.ashfall.parts.hw.PowerPresetStore;
 import org.ashfall.parts.hw.Preset;
 import org.ashfall.parts.hw.PresetStore;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /** Small formatting helpers shared by fragments, dialogs and tiles. */
@@ -133,6 +141,111 @@ public final class Ui {
             return context.getString(R.string.fan_preset_curve_summary, curve.size());
         }
         return modeName(context, preset.mode);
+    }
+
+    /** Returns the monochrome vector icon resource for a Fan preset. */
+    public static int fanPresetIcon(@Nullable Preset preset) {
+        if (preset == null || !preset.builtin) {
+            return R.drawable.ic_preset_custom;
+        }
+        switch (preset.id) {
+            case PresetStore.ID_OFF:
+                return R.drawable.ic_preset_off;
+            case PresetStore.ID_QUIET:
+                return R.drawable.ic_preset_quiet;
+            case PresetStore.ID_BALANCED:
+                return R.drawable.ic_preset_balanced;
+            case PresetStore.ID_MAX:
+                return R.drawable.ic_preset_performance;
+            case PresetStore.ID_MANUAL:
+                return R.drawable.ic_preset_manual;
+            case PresetStore.ID_SMART:
+                return R.drawable.ic_preset_smart;
+            default:
+                return R.drawable.ic_preset_custom;
+        }
+    }
+
+    /** Returns the monochrome vector icon resource for a Power preset. */
+    public static int powerPresetIcon(@Nullable PowerPreset preset) {
+        if (preset == null || !preset.builtin) {
+            return R.drawable.ic_preset_custom;
+        }
+        switch (preset.id) {
+            case PowerPresetStore.ID_LOW_POWER:
+                return R.drawable.ic_preset_low_power;
+            case PowerPresetStore.ID_BALANCED:
+                return R.drawable.ic_preset_balanced;
+            case PowerPresetStore.ID_PERFORMANCE:
+                return R.drawable.ic_preset_performance;
+            default:
+                return R.drawable.ic_preset_custom;
+        }
+    }
+
+    /** Formats enabled Power preset boost flags for tabular rows and overviews. */
+    public static String powerBoostFlagsSummary(@NonNull Context context,
+            @NonNull PowerPreset preset) {
+        final List<String> flags = new ArrayList<>(3);
+        if (preset.keepGpuClocks) {
+            flags.add(context.getString(R.string.preset_power_flag_gpu_hold));
+        }
+        if (preset.pinBigCores) {
+            flags.add(context.getString(R.string.preset_power_flag_pin_cores));
+        }
+        if (preset.busBoost) {
+            flags.add(context.getString(R.string.preset_power_flag_bus_boost));
+        }
+        if (flags.isEmpty()) {
+            return context.getString(R.string.preset_power_flags_none);
+        }
+        return String.join(" · ", flags);
+    }
+
+    /** Binds an optional start icon slot inside custom preference layouts. */
+    public static void bindPreferenceIcon(@Nullable View frame, @Nullable ImageView iconView,
+            @Nullable Drawable icon, boolean enabled) {
+        if (frame != null) {
+            frame.setVisibility(icon != null ? View.VISIBLE : View.GONE);
+        }
+        if (iconView != null) {
+            iconView.setImageDrawable(icon);
+            iconView.setAlpha(enabled ? 1.0f : 0.38f);
+        }
+    }
+
+    /** Resolves a theme color attribute, returning 0 if unavailable. */
+    public static int themeColor(@NonNull Context context, int attrRes) {
+        final TypedValue tv = new TypedValue();
+        if (context.getTheme().resolveAttribute(attrRes, tv, true)) {
+            if (tv.resourceId != 0) {
+                return context.getColor(tv.resourceId);
+            }
+            return tv.data;
+        }
+        return 0;
+    }
+
+    /**
+     * Keeps one screen of RecyclerView items laid out on either side so D-pad
+     * focus search never stalls on a detached row at the viewport boundary.
+     */
+    public static void extendDpadFocusRange(@Nullable RecyclerView list) {
+        if (list == null) {
+            return;
+        }
+        final RecyclerView.LayoutManager manager = list.getLayoutManager();
+        if (manager instanceof LinearLayoutManager) {
+            final LinearLayoutManager linear = (LinearLayoutManager) manager;
+            final int orientation = linear.getOrientation();
+            final boolean reversed = linear.getReverseLayout();
+            list.setLayoutManager(new LinearLayoutManager(list.getContext(), orientation, reversed) {
+                @Override
+                protected int getExtraLayoutSpace(RecyclerView.State state) {
+                    return Math.max(super.getExtraLayoutSpace(state), getHeight());
+                }
+            });
+        }
     }
 
     public static String ledModeName(Context context, String mode) {

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AshFall Preset Balanced icon (clean-room): symmetrical balance scale.
+     24dp, single colour, tinted by the consumer. 960 viewport; 80 = 2dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960"
+    android:tint="?android:attr/colorControlNormal">
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="80"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M480.00,180.00L480.00,780.00M320.00,780.00L640.00,780.00M180.00,300.00L780.00,300.00" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="80"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M200.00,300.00L200.00,520.00M120.00,520.00C120.00,608.00 280.00,608.00 280.00,520.00" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="80"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M760.00,300.00L760.00,520.00M680.00,520.00C680.00,608.00 840.00,608.00 840.00,520.00" />
+</vector>

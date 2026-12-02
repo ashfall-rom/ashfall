@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright (C) 2026 The AshFall Project
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+<resources>
+    <!-- Preset menus, list rows, overview cards, and tuning categories. -->
+
+    <!-- Section headers -->
+    <string name="preset_list_category">Presets</string>
+    <string name="preset_manage_category">Manage</string>
+    <string name="preset_editor_overview_category">Overview</string>
+    <string name="preset_fan_tuning_category">Fan tuning</string>
+    <string name="preset_power_gpu_scheduler_category">GPU &amp; scheduler</string>
+    <string name="preset_actions_category">Actions</string>
+
+    <!-- Status and origin pills -->
+    <string name="preset_badge_active">Active</string>
+    <string name="preset_badge_inactive">Inactive</string>
+    <string name="preset_badge_builtin">Built-in</string>
+    <string name="preset_badge_custom">Custom</string>
+
+    <!-- Tabular spec labels -->
+    <string name="preset_spec_status">Status</string>
+    <string name="preset_spec_origin">Type</string>
+    <string name="preset_spec_mode">Mode</string>
+    <string name="preset_spec_profile">Output</string>
+    <string name="preset_spec_curve">Fan curve</string>
+    <string name="preset_spec_cpu">CPU (S / G / P)</string>
+    <string name="preset_spec_gpu">GPU max</string>
+    <string name="preset_spec_governor">Governor</string>
+    <string name="preset_spec_tuning">Boost flags</string>
+
+    <!-- Formatted tabular values -->
+    <string name="preset_fan_profile_off">Fan stopped</string>
+    <string name="preset_fan_profile_auto">Thermal profile</string>
+    <string name="preset_fan_curve_points">%1$d points</string>
+    <string name="preset_power_caps_value">%1$d / %2$d / %3$d MHz</string>
+    <string name="preset_power_caps_stock">Stock (%1$d / %2$d / %3$d MHz)</string>
+    <string name="preset_power_gpu_value">%1$d MHz</string>
+    <string name="preset_power_flags_none">Default</string>
+    <string name="preset_power_flag_gpu_hold">GPU hold</string>
+    <string name="preset_power_flag_pin_cores">Pin big cores</string>
+    <string name="preset_power_flag_bus_boost">Bus boost</string>
+</resources>

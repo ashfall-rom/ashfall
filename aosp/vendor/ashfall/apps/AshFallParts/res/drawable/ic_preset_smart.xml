@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AshFall Preset Smart icon (clean-room): adaptive curve with smart sparkle.
+     24dp, single colour, tinted by the consumer. 960 viewport; 80 = 2dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960"
+    android:tint="?android:attr/colorControlNormal">
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="80"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M180.00,760.00C320.00,760.00 360.00,460.00 560.00,460.00L760.00,260.00" />
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M280.00,140.00Q294.00,246.00 400.00,260.00Q294.00,274.00 280.00,380.00Q266.00,274.00 160.00,260.00Q266.00,246.00 280.00,140.00Z" />
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M690.00,260.00A70.00,70.00 0 1,0 830.00,260.00A70.00,70.00 0 1,0 690.00,260.00Z" />
+</vector>

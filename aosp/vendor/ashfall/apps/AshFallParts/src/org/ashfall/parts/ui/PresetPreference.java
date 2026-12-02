@@ -20,6 +20,7 @@ import android.content.Context;
 import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.view.View;
+import android.widget.ImageView;
 import android.widget.RadioButton;
 import android.widget.TextView;
 
@@ -67,9 +68,12 @@ public class PresetPreference extends Preference {
     public void onBindViewHolder(PreferenceViewHolder holder) {
         super.onBindViewHolder(holder);
         final View item = holder.itemView;
+        final View iconFrame = item.findViewById(R.id.preset_icon_frame);
+        final ImageView icon = item.findViewById(R.id.preset_icon);
         final TextView title = item.findViewById(R.id.preset_title);
         final TextView summary = item.findViewById(R.id.preset_summary);
         final RadioButton radio = item.findViewById(R.id.preset_radio);
+        Ui.bindPreferenceIcon(iconFrame, icon, getIcon(), isEnabled());
         if (title != null) {
             title.setText(getTitle());
         }

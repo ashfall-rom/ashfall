@@ -27,6 +27,7 @@ import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -129,7 +130,7 @@ public class PowerFragment extends PreferenceFragmentCompat {
         mEditRow.setKey("power_edit_presets");
         mEditRow.setTitle(R.string.power_preset_edit_title);
         mEditRow.setSummary(R.string.power_preset_edit_summary);
-        mEditRow.setIcon(R.drawable.ic_ashfall_power);
+        mEditRow.setIcon(R.drawable.ic_preset_edit);
         mEditRow.setOnPreferenceClickListener(preference -> {
             startActivity(new Intent(requireContext(), PowerPresetActivity.class));
             return true;
@@ -262,6 +263,7 @@ public class PowerFragment extends PreferenceFragmentCompat {
                         new PowerPresetPreference(requireContext(), preset);
                 row.setTitle(preset.displayName(requireContext()));
                 row.setSummary(preset.summary(requireContext()));
+                row.setIcon(Ui.powerPresetIcon(preset));
                 row.setChecked(preset.id.equals(activeId));
                 row.setOnPreferenceClickListener(preference -> {
                     applyPreset(preset);
@@ -577,14 +579,19 @@ public class PowerFragment extends PreferenceFragmentCompat {
         public void onBindViewHolder(PreferenceViewHolder holder) {
             super.onBindViewHolder(holder);
             final View item = holder.itemView;
+            final View iconFrame = item.findViewById(R.id.preset_icon_frame);
+            final ImageView icon = item.findViewById(R.id.preset_icon);
             final TextView title = item.findViewById(R.id.preset_title);
             final TextView summary = item.findViewById(R.id.preset_summary);
             final View radio = item.findViewById(R.id.preset_radio);
+            Ui.bindPreferenceIcon(iconFrame, icon, getIcon(), isEnabled());
             if (title != null) {
                 title.setText(getTitle());
             }
             if (summary != null) {
-                summary.setText(getSummary());
+                final CharSequence text = getSummary();
+                summary.setText(text);
+                summary.setVisibility(TextUtils.isEmpty(text) ? View.GONE : View.VISIBLE);
             }
             if (radio instanceof android.widget.RadioButton) {
                 ((android.widget.RadioButton) radio).setChecked(mChecked);
