@@ -1,0 +1,185 @@
+From b09505bab2b7c4b2789b5ab742ddc7ab9e755fc4 Mon Sep 17 00:00:00 2001
+From: AshFall Power <power@ashfall.local>
+Date: Wed, 2 Dec 2026 15:39:49 +0100
+Subject: [PATCH] power: fix charging feedback on disconnect and USB bounce
+
+Change-Id: Ia5c590d83f358a5875871664f9a5ae6ed350c038
+---
+ .../com/android/server/power/Notifier.java    | 32 ++++++++-
+ .../android/server/power/NotifierTest.java    | 70 +++++++++++++++++++
+ 2 files changed, 101 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/power/Notifier.java b/services/core/java/com/android/server/power/Notifier.java
+index e334af481..c1fa08bf4 100644
+--- a/services/core/java/com/android/server/power/Notifier.java
++++ b/services/core/java/com/android/server/power/Notifier.java
+@@ -128,6 +128,11 @@ public class Notifier {
+     private static final int MSG_WIRED_CHARGING_DISCONNECTED = 8;
+     private static final int MSG_WIRELESS_CHARGING_INTERRUPTED = 9;
+ 
++    // Wired chargers on some PMICs (e.g. qpnp-smb5) briefly drop VBUS/online
++    // during USB BC1.2/PD/enumeration negotiation; suppress duplicate start
++    // feedback within this window after a wired disconnect.
++    private static final long WIRED_CHARGING_BOUNCE_MS = 3000L;
++
+     private static final long[] CHARGING_VIBRATION_TIME = {
+             40, 40, 40, 40, 40, 40, 40, 40, 40, // ramp-up sampling rate = 40ms
+             40, 40, 40, 40, 40, 40, 40 // ramp-down sampling rate = 40ms
+@@ -222,6 +227,7 @@ public class Notifier {
+     private boolean mUserActivityPending;
+ 
+     private final AtomicBoolean mIsPlayingChargingStartedFeedback = new AtomicBoolean(false);
++    private long mLastWiredChargingDisconnectedUptimeMs = -1L;
+ 
+     private final Injector mInjector;
+ 
+@@ -1348,12 +1354,24 @@ public class Notifier {
+     }
+ 
+     private void showWiredChargingStarted(@UserIdInt int userId) {
++        final long now = mInjector.uptimeMillis();
++        if (mLastWiredChargingDisconnectedUptimeMs >= 0
++                && now - mLastWiredChargingDisconnectedUptimeMs < WIRED_CHARGING_BOUNCE_MS) {
++            if (DEBUG) {
++                Slog.d(TAG, "Suppressing wired charging feedback after transient disconnect ("
++                        + (now - mLastWiredChargingDisconnectedUptimeMs) + " ms)");
++            }
++            mSuspendBlocker.release();
++            return;
++        }
+         playChargingStartedFeedback(userId, false /* wireless */);
+         mSuspendBlocker.release();
+     }
+ 
+     private void showChargingStopped(@UserIdInt int userId, boolean wireless) {
+-        playChargingStartedFeedback(userId, wireless);
++        if (!wireless) {
++            mLastWiredChargingDisconnectedUptimeMs = mInjector.uptimeMillis();
++        }
+         mSuspendBlocker.release();
+     }
+ 
+@@ -1743,6 +1761,13 @@ public class Notifier {
+          */
+         long currentTimeMillis();
+ 
++        /**
++         * Gets the current uptime in millis
++         */
++        default long uptimeMillis() {
++            return SystemClock.uptimeMillis();
++        }
++
+         /**
+          * Gets the WakeLockLog object
+          */
+@@ -1774,6 +1799,11 @@ public class Notifier {
+             return System.currentTimeMillis();
+         }
+ 
++        @Override
++        public long uptimeMillis() {
++            return SystemClock.uptimeMillis();
++        }
++
+         @Override
+         public @NonNull WakeLockLog getWakeLockLog(Context context) {
+             return new WakeLockLog(context);
+diff --git a/services/tests/powerservicetests/src/com/android/server/power/NotifierTest.java b/services/tests/powerservicetests/src/com/android/server/power/NotifierTest.java
+index a96afc812..e8a7fd353 100644
+--- a/services/tests/powerservicetests/src/com/android/server/power/NotifierTest.java
++++ b/services/tests/powerservicetests/src/com/android/server/power/NotifierTest.java
+@@ -281,6 +281,69 @@ public class NotifierTest {
+         verify(mVibrator, never()).vibrate(any(), any(VibrationAttributes.class));
+     }
+ 
++    @Test
++    public void testWiredChargingDisconnected_noFeedback() {
++        createNotifier();
++        enableChargingVibration(true);
++
++        mNotifier.onWiredChargingDisconnected(USER_ID);
++        mTestLooper.dispatchAll();
++        mTestExecutor.simulateAsyncExecutionOfLastCommand();
++
++        verifyNoMoreInteractions(mVibrator);
++    }
++
++    @Test
++    public void testWirelessChargingInterrupted_noFeedback() {
++        createNotifier();
++        enableChargingVibration(true);
++
++        mNotifier.onWirelessChargingInterrupted(USER_ID);
++        mTestLooper.dispatchAll();
++        mTestExecutor.simulateAsyncExecutionOfLastCommand();
++
++        verifyNoMoreInteractions(mVibrator);
++    }
++
++    @Test
++    public void testWiredChargingStarted_debouncesTransientDisconnect() {
++        mNotifierUptimeMillis = 10_000L;
++        createNotifier();
++        enableChargingVibration(true);
++
++        mNotifier.onWiredChargingStarted(USER_ID);
++        mTestLooper.dispatchAll();
++        mTestExecutor.simulateAsyncExecutionOfLastCommand();
++
++        // Simulate PMIC/USB renegotiation bounce within 3 s of disconnect.
++        mNotifierUptimeMillis += 250L;
++        mNotifier.onWiredChargingDisconnected(USER_ID);
++        mTestLooper.dispatchAll();
++        mTestExecutor.simulateAsyncExecutionOfLastCommand();
++
++        mNotifierUptimeMillis += 950L;
++        mNotifier.onWiredChargingStarted(USER_ID);
++        mTestLooper.dispatchAll();
++        mTestExecutor.simulateAsyncExecutionOfLastCommand();
++
++        verify(mVibrator, times(1)).vibrate(anyInt(), any(), any(), any(),
++                any(VibrationAttributes.class));
++
++        // A reconnect after the debounce window triggers feedback again.
++        mNotifierUptimeMillis += 5_000L;
++        mNotifier.onWiredChargingDisconnected(USER_ID);
++        mTestLooper.dispatchAll();
++        mTestExecutor.simulateAsyncExecutionOfLastCommand();
++
++        mNotifierUptimeMillis += 3_500L;
++        mNotifier.onWiredChargingStarted(USER_ID);
++        mTestLooper.dispatchAll();
++        mTestExecutor.simulateAsyncExecutionOfLastCommand();
++
++        verify(mVibrator, times(2)).vibrate(anyInt(), any(), any(), any(),
++                any(VibrationAttributes.class));
++    }
++
+     @Test
+     public void testWirelessAnimationEnabled() {
+         // GIVEN the wireless charging animation is enabled
+@@ -1607,6 +1670,8 @@ public class NotifierTest {
+                 USER_ID);
+     }
+ 
++    private long mNotifierUptimeMillis = 10_000L;
++
+     private void createNotifier() {
+         Notifier.Injector injector =
+                 new Notifier.Injector() {
+@@ -1615,6 +1680,11 @@ public class NotifierTest {
+                         return 1;
+                     }
+ 
++                    @Override
++                    public long uptimeMillis() {
++                        return mNotifierUptimeMillis;
++                    }
++
+                     @Override
+                     public @NonNull WakeLockLog getWakeLockLog(Context context) {
+                         return mWakeLockLog;
+-- 
+2.43.0
+
