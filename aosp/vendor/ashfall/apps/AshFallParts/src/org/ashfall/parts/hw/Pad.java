@@ -40,7 +40,7 @@ public final class Pad {
     public static final String BTN_BACK_LONG = "persist.ashfall.pad.btn_back_long";
 
     public static final String DEFAULT_HOME = "HOME";
-    public static final String DEFAULT_HOME_LONG = "RECENTS";
+    public static final String DEFAULT_HOME_LONG = "LAUNCHER_SWITCHER";
     public static final String DEFAULT_BACK = "BACK";
     public static final String DEFAULT_BACK_LONG = "NONE";
 

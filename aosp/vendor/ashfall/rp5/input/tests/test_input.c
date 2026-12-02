@@ -2962,6 +2962,8 @@ static void test_syskey_remap(void)
 
     CHECK(syskey_parse_action("HOME", &act) && act.kind == SYSKEY_SYS &&
           act.code == KEY_HOMEPAGE);
+    CHECK(syskey_parse_action("LAUNCHER_SWITCHER", &act) &&
+          act.kind == SYSKEY_SYS && act.code == KEY_F24);
     CHECK(syskey_parse_action("RECENTS", &act) && act.kind == SYSKEY_SYS &&
           act.code == KEY_APPSELECT);
     CHECK(syskey_parse_action("PAD_MODE", &act) && act.kind == SYSKEY_PAD &&
@@ -2990,18 +2992,22 @@ static void test_syskey_remap(void)
     CHECK_EQ(cap.count, 2);
     CHECK(!cap.ev[1].down);
 
-    /* Default Home long-press opens Android Recents / App switcher (KEY_APPSELECT). */
+    /* Default Home long-press opens Launcher Switcher (KEY_F24) as a 24 ms tap
+     * at 450 ms, without waiting for physical release. */
     memset(&cap, 0, sizeof(cap));
     syskey_update(&st, true, false, 1500, syskey_cap_emit, &cap);
     CHECK_EQ(cap.count, 0);
     syskey_tick(&st, 1500 + SYSKEY_LONG_PRESS_MS, syskey_cap_emit, &cap);
     CHECK_EQ(cap.count, 1);
     CHECK_EQ(cap.ev[0].kind, SYSKEY_SYS);
-    CHECK_EQ(cap.ev[0].code, KEY_APPSELECT);
+    CHECK_EQ(cap.ev[0].code, KEY_F24);
     CHECK(cap.ev[0].down);
-    syskey_update(&st, false, false, 2000, syskey_cap_emit, &cap);
+    syskey_tick(&st, 1500 + SYSKEY_LONG_PRESS_MS + SYSKEY_TAP_HOLD_MS,
+                syskey_cap_emit, &cap);
     CHECK_EQ(cap.count, 2);
     CHECK(!cap.ev[1].down);
+    syskey_update(&st, false, false, 2000, syskey_cap_emit, &cap);
+    CHECK_EQ(cap.count, 2);
 
     /* Separate short & long press on Back -> RECENTS short, SCREENSHOT long. */
     setenv(PROP_SYSKEY_BACK, "RECENTS", 1);
@@ -3023,7 +3029,7 @@ static void test_syskey_remap(void)
     CHECK_EQ(cap.count, 2);
     CHECK(!cap.ev[1].down);
 
-    /* Long press on Back: >= 450 ms fires SCREENSHOT (KEY_SYSRQ). */
+    /* Long press on Back: >= 450 ms fires SCREENSHOT (KEY_SYSRQ) as a 24 ms tap. */
     memset(&cap, 0, sizeof(cap));
     syskey_update(&st, false, true, 3000, syskey_cap_emit, &cap);
     CHECK_EQ(cap.count, 0);
@@ -3032,9 +3038,12 @@ static void test_syskey_remap(void)
     CHECK_EQ(cap.ev[0].kind, SYSKEY_SYS);
     CHECK_EQ(cap.ev[0].code, KEY_SYSRQ);
     CHECK(cap.ev[0].down);
-    syskey_update(&st, false, false, 3600, syskey_cap_emit, &cap);
+    syskey_tick(&st, 3000 + SYSKEY_LONG_PRESS_MS + SYSKEY_TAP_HOLD_MS,
+                syskey_cap_emit, &cap);
     CHECK_EQ(cap.count, 2);
     CHECK(!cap.ev[1].down);
+    syskey_update(&st, false, false, 3600, syskey_cap_emit, &cap);
+    CHECK_EQ(cap.count, 2);
 
     /* Gamepad target held state tracking for BTN_MODE on Home. */
     syskey_update(&st, true, false, 4000, syskey_cap_emit, &cap);

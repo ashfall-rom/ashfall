@@ -120,6 +120,7 @@ bool syskey_parse_action(const char *text, struct syskey_action *out)
         {"ENTER", SYSKEY_SYS, KEY_ENTER},
         {"SPACE", SYSKEY_SYS, KEY_SPACE},
         {"TAB", SYSKEY_SYS, KEY_TAB},
+        {"LAUNCHER_SWITCHER", SYSKEY_SYS, KEY_F24},
         {"PAD_MODE", SYSKEY_PAD, BTN_MODE},
         {"PAD_START", SYSKEY_PAD, BTN_START},
         {"PAD_SELECT", SYSKEY_PAD, BTN_SELECT},
@@ -168,7 +169,7 @@ void syskey_defaults(struct syskey_state *st)
     st->slots[SYSKEY_BTN_HOME].short_act.kind = SYSKEY_SYS;
     st->slots[SYSKEY_BTN_HOME].short_act.code = KEY_HOMEPAGE;
     st->slots[SYSKEY_BTN_HOME].long_act.kind = SYSKEY_SYS;
-    st->slots[SYSKEY_BTN_HOME].long_act.code = KEY_APPSELECT;
+    st->slots[SYSKEY_BTN_HOME].long_act.code = KEY_F24;
     snprintf(st->slots[SYSKEY_BTN_HOME].short_text,
              sizeof(st->slots[SYSKEY_BTN_HOME].short_text), "%s",
              SYSKEY_DEFAULT_HOME);
@@ -252,6 +253,35 @@ void syskey_read_props(struct syskey_state *st, syskey_emit_fn emit, void *ctx)
               SYSKEY_DEFAULT_BACK_LONG, true, emit, ctx);
 }
 
+static bool is_oneshot_sys_action(const struct syskey_action *act)
+{
+    if (!act || act->kind != SYSKEY_SYS)
+        return false;
+    switch (act->code) {
+    case KEY_VOLUMEUP:
+    case KEY_VOLUMEDOWN:
+    case KEY_ENTER:
+    case KEY_SPACE:
+    case KEY_TAB:
+    case KEY_HOME:
+    case KEY_END:
+    case KEY_PAGEUP:
+    case KEY_PAGEDOWN:
+        return false;
+    default:
+        return true;
+    }
+}
+
+static void start_tap(struct syskey_slot *slot, const struct syskey_action *act,
+                      int64_t now_ms, syskey_emit_fn emit, void *ctx)
+{
+    slot->tap_action = *act;
+    slot->tap_pending = true;
+    slot->tap_release_ms = now_ms + SYSKEY_TAP_HOLD_MS;
+    emit_safe(emit, ctx, &slot->tap_action, true);
+}
+
 static void update_slot(struct syskey_slot *slot, bool down, int64_t now_ms,
                         syskey_emit_fn emit, void *ctx)
 {
@@ -268,8 +298,13 @@ static void update_slot(struct syskey_slot *slot, bool down, int64_t now_ms,
             slot->tap_action.code = 0;
         }
         if (slot->long_act.kind == SYSKEY_NONE) {
-            /* Zero-latency pass-through when no long-press is bound. */
-            if (slot->short_act.kind != SYSKEY_NONE) {
+            /* Zero-latency pass-through when no long-press is bound.
+             * KEY_APPSELECT must be a short tap because Android's
+             * AppSwitchKeyRule suppresses Recents if held > 500 ms. */
+            if (slot->short_act.kind == SYSKEY_SYS &&
+                slot->short_act.code == KEY_APPSELECT) {
+                start_tap(slot, &slot->short_act, now_ms, emit, ctx);
+            } else if (slot->short_act.kind != SYSKEY_NONE) {
                 slot->held_action = slot->short_act;
                 emit_safe(emit, ctx, &slot->held_action, true);
             }
@@ -284,12 +319,8 @@ static void update_slot(struct syskey_slot *slot, bool down, int64_t now_ms,
     /* Button released. */
     if (slot->waiting_long) {
         slot->waiting_long = false;
-        if (!slot->long_fired && slot->short_act.kind != SYSKEY_NONE) {
-            slot->tap_action = slot->short_act;
-            slot->tap_pending = true;
-            slot->tap_release_ms = now_ms + SYSKEY_TAP_HOLD_MS;
-            emit_safe(emit, ctx, &slot->tap_action, true);
-        }
+        if (!slot->long_fired && slot->short_act.kind != SYSKEY_NONE)
+            start_tap(slot, &slot->short_act, now_ms, emit, ctx);
     }
     if (slot->held_action.kind != SYSKEY_NONE) {
         emit_safe(emit, ctx, &slot->held_action, false);
@@ -326,7 +357,9 @@ void syskey_tick(struct syskey_state *st, int64_t now_ms,
             now_ms - slot->press_ms >= SYSKEY_LONG_PRESS_MS) {
             slot->waiting_long = false;
             slot->long_fired = true;
-            if (slot->long_act.kind != SYSKEY_NONE) {
+            if (is_oneshot_sys_action(&slot->long_act)) {
+                start_tap(slot, &slot->long_act, now_ms, emit, ctx);
+            } else if (slot->long_act.kind != SYSKEY_NONE) {
                 slot->held_action = slot->long_act;
                 emit_safe(emit, ctx, &slot->held_action, true);
             }

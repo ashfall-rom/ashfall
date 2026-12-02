@@ -27,6 +27,7 @@
     <string name="action_none">Disabled</string>
     <string name="action_home">Home</string>
     <string name="action_back">Back</string>
+    <string name="action_launcher_switcher">Launcher switcher</string>
     <string name="action_recents">Recents (App switcher)</string>
     <string name="action_menu">Menu</string>
     <string name="action_screenshot">Screenshot</string>
@@ -47,4 +48,14 @@
     <string name="action_custom_body">Enter KEY:&lt;linux_code&gt; for system/function/media keys (e.g. KEY:99, KEY:115, KEY:580) or PAD:&lt;linux_code&gt; for gamepad buttons (e.g. PAD:316, PAD:304).</string>
     <string name="action_custom_hint">KEY:580 or PAD:316</string>
     <string name="action_custom_invalid">Invalid bind. Allowed: system/media KEY:&lt;code&gt; or gamepad PAD:&lt;code&gt; (&gt;= 256).</string>
+
+    <!-- Launcher Switcher dialog -->
+    <string name="launcher_switcher_title">Switch launcher</string>
+    <string name="launcher_switcher_subtitle">Choose your active Home launcher</string>
+    <string name="launcher_switcher_current">Current: %1$s</string>
+    <string name="launcher_switcher_only_one">Only one Home launcher is installed</string>
+    <string name="launcher_switcher_none">No Home launchers found</string>
+    <string name="launcher_switcher_active_pkg">Active · %1$s</string>
+    <string name="launcher_switcher_system_settings">Default Home app settings</string>
+    <string name="launcher_switcher_failed">Could not switch launcher; opening Home settings</string>
 </resources>

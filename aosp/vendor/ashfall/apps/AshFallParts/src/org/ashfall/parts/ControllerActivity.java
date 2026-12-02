@@ -554,8 +554,8 @@ public class ControllerActivity extends PartsActivity {
         private static final String MCU_INTERNAL_KEY = "2020:3001:mcu";
 
         private static final String[] ACTION_VALUES = {
-                "NONE", "HOME", "BACK", "RECENTS", "MENU", "SCREENSHOT",
-                "PLAY_PAUSE", "VOL_UP", "VOL_DOWN", "MUTE",
+                "NONE", "HOME", "BACK", "LAUNCHER_SWITCHER", "RECENTS", "MENU",
+                "SCREENSHOT", "PLAY_PAUSE", "VOL_UP", "VOL_DOWN", "MUTE",
                 "SEARCH", "ASSIST", "PAD_MODE", "PAD_START", "PAD_SELECT",
                 "PAD_L3", "PAD_R3",
         };
@@ -564,6 +564,7 @@ public class ControllerActivity extends PartsActivity {
                 R.string.action_none,
                 R.string.action_home,
                 R.string.action_back,
+                R.string.action_launcher_switcher,
                 R.string.action_recents,
                 R.string.action_menu,
                 R.string.action_screenshot,
@@ -816,7 +817,7 @@ public class ControllerActivity extends PartsActivity {
                 final VibrationAttributes attrs = new VibrationAttributes.Builder()
                         .setUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK)
                         .build();
-                vibrator.vibrate(VibrationEffect.createOneShot(60, 255), attrs);
+                vibrator.vibrate(VibrationEffect.createOneShot(180, 255), attrs);
             }
         }
 

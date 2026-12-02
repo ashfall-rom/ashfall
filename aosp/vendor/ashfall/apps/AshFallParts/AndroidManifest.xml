@@ -36,6 +36,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.MANAGE_ROLE_HOLDERS" />
 
     <application
         android:allowBackup="false"
@@ -163,6 +164,16 @@
             android:exported="true"
             android:label="@string/memory_title"
             android:theme="@style/Theme.AshFall.Settings" />
+
+        <activity
+            android:name=".LauncherSwitcherActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/launcher_switcher_title"
+            android:launchMode="singleTop"
+            android:noHistory="true"
+            android:theme="@style/Theme.AshFall.Dialog" />
 
         <activity
             android:name=".TesterActivity"

@@ -485,7 +485,7 @@ static int create_syskey_uinput(struct daemon *d)
     static const uint16_t syskey_keys[] = {
         KEY_ESC, KEY_TAB, KEY_ENTER, KEY_SPACE,
         KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6,
-        KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12,
+        KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12, KEY_F24,
         KEY_SYSRQ, KEY_HOME, KEY_PAGEUP, KEY_END, KEY_PAGEDOWN,
         KEY_MUTE, KEY_VOLUMEDOWN, KEY_VOLUMEUP,
         KEY_MENU, KEY_PROG1, KEY_PROG2,
