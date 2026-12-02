@@ -900,13 +900,72 @@ public class ControllerActivity extends PartsActivity {
                     FusionClient.setRumbleFor(padKey, value);
                     sendFusionQuiet("FUSION RUMBLE " + padKey + " " + value);
                 });
+                slider.setOnValueCommittedListener((pref, value) -> {
+                    FusionClient.setRumbleFor(padKey, value);
+                    pulsePadRumblePreview(padKey, value);
+                });
                 mVibrationCategory.addPreference(slider);
             }
         }
 
         private static boolean isBluetoothDevice(InputDevice dev) {
+            if (dev.getBluetoothAddress() != null) {
+                return true;
+            }
             final String desc = dev.getDescriptor();
             return desc != null && desc.contains(":");
+        }
+
+        private void pulsePadRumblePreview(String padKey, int pct) {
+            new Thread(() -> {
+                boolean pulsed = false;
+                FusionClient client = null;
+                try {
+                    client = FusionClient.open();
+                    client.command("FUSION RUMBLE " + padKey + " " + pct);
+                    if (pct > 0) {
+                        client.command("FUSION TEST_RUMBLE " + padKey + " " + pct);
+                        pulsed = true;
+                    }
+                } catch (Exception ignored) {
+                    // Property is persisted; daemon adopts it on its next poll.
+                } finally {
+                    FusionClient.closeQuietly(client);
+                }
+                if (!pulsed && pct > 0) {
+                    pulseInputDeviceVibratorFallback(padKey, pct);
+                }
+            }, "ashfall-pad-rumble-test").start();
+        }
+
+        private void pulseInputDeviceVibratorFallback(String padKey, int pct) {
+            final Context ctx = getContext();
+            if (ctx == null) {
+                return;
+            }
+            final InputManager im = ctx.getSystemService(InputManager.class);
+            if (im == null) {
+                return;
+            }
+            for (int id : im.getInputDeviceIds()) {
+                final InputDevice dev = im.getInputDevice(id);
+                if (dev == null || dev.isVirtual()) {
+                    continue;
+                }
+                final String key = String.format(Locale.US, "%04x:%04x:%s",
+                        dev.getVendorId(), dev.getProductId(),
+                        (dev.getControllerNumber() >= 0 && isBluetoothDevice(dev))
+                                ? "bt" : "usb");
+                if (!padKey.equals(key)) {
+                    continue;
+                }
+                final Vibrator v = dev.getVibrator();
+                if (v != null && v.hasVibrator()) {
+                    final int amp = Math.max(1, Math.min(255, Math.round(255f * pct / 100f)));
+                    v.vibrate(VibrationEffect.createOneShot(200, amp));
+                }
+                break;
+            }
         }
 
         private void sendFusionQuiet(String command) {

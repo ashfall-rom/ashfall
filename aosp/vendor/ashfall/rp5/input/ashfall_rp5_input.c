@@ -252,6 +252,10 @@ struct daemon {
     int syskey_fd;  /* Home/Back/Menu keyboard device (#185) */
     int own_fd;    /* our own event node, for EV_FF play events */
     int notify_fd; /* inotify watch on /dev/input */
+    int rumble_test_fd;
+    bool rumble_test_owned;
+    int rumble_test_eff_id;
+    int64_t rumble_test_stop_ms;
 
     bool fusion_device; /* the uinput device currently is the fusion pad */
     bool grabbed;       /* a tester owns GRAB ON */
@@ -1227,6 +1231,22 @@ static void pad_drop(struct daemon *d, int slot, const char *reason)
 
     if (pad->fd < 0)
         return;
+    if (d->rumble_test_fd == pad->fd) {
+        if (d->rumble_test_eff_id >= 0) {
+            struct input_event ev;
+
+            memset(&ev, 0, sizeof(ev));
+            ev.type = EV_FF;
+            ev.code = (uint16_t)d->rumble_test_eff_id;
+            ev.value = 0;
+            write(d->rumble_test_fd, &ev, sizeof(ev));
+            ioctl(d->rumble_test_fd, EVIOCRMFF, d->rumble_test_eff_id);
+        }
+        d->rumble_test_fd = -1;
+        d->rumble_test_owned = false;
+        d->rumble_test_eff_id = -1;
+        d->rumble_test_stop_ms = 0;
+    }
     /* A pad unplugged mid-press releases everything, including the pointer
      * buttons it held: the shared bus only lifts the device's button when no
      * other source still holds it (#250). */
@@ -1640,6 +1660,190 @@ static int pad_effect(struct pad_handle *pad, const struct ff_effect *src,
         return effect.id;
     }
     return -1;
+}
+
+/*
+ * Transient 200 ms rumble test pulse for an external controller (`FUSION
+ * TEST_RUMBLE <key> <pct>`).  Uses the grabbed pad handle when Fusion or
+ * Pointer owns it, or opens the matching /dev/input/event* node read-write
+ * without grabbing when Fusion is off, and cleans up after 210 ms.
+ */
+static void rumble_test_stop(struct daemon *d)
+{
+    if (!d || d->rumble_test_fd < 0)
+        return;
+    if (d->rumble_test_eff_id >= 0) {
+        struct input_event ev;
+
+        memset(&ev, 0, sizeof(ev));
+        ev.type = EV_FF;
+        ev.code = (uint16_t)d->rumble_test_eff_id;
+        ev.value = 0;
+        write(d->rumble_test_fd, &ev, sizeof(ev));
+        ioctl(d->rumble_test_fd, EVIOCRMFF, d->rumble_test_eff_id);
+    }
+    if (d->rumble_test_owned)
+        close(d->rumble_test_fd);
+    d->rumble_test_fd = -1;
+    d->rumble_test_owned = false;
+    d->rumble_test_eff_id = -1;
+    d->rumble_test_stop_ms = 0;
+}
+
+static bool upload_test_ff_effect(int fd, int pct, struct ff_effect *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->type = FF_RUMBLE;
+    out->id = -1;
+    out->u.rumble.strong_magnitude = scale_ff_u16(0xffffu, pct);
+    out->u.rumble.weak_magnitude = scale_ff_u16(0xffffu, pct);
+    out->replay.length = 200;
+    out->replay.delay = 0;
+    if (ioctl(fd, EVIOCSFF, out) == 0)
+        return true;
+
+    memset(out, 0, sizeof(*out));
+    out->type = FF_PERIODIC;
+    out->id = -1;
+    out->u.periodic.waveform = FF_SINE;
+    out->u.periodic.period = 50;
+    out->u.periodic.magnitude = scale_ff_s16(0x7fff, pct);
+    out->replay.length = 200;
+    if (ioctl(fd, EVIOCSFF, out) == 0)
+        return true;
+
+    memset(out, 0, sizeof(*out));
+    out->type = FF_CONSTANT;
+    out->id = -1;
+    out->u.constant.level = scale_ff_s16(0x7fff, pct);
+    out->replay.length = 200;
+    return ioctl(fd, EVIOCSFF, out) == 0;
+}
+
+static int find_ungrabbed_pad_fd(const char *key, bool *has_ff_gain)
+{
+    DIR *dir = opendir(INPUT_DIR);
+    struct dirent *entry;
+    int fallback_fd = -1;
+    bool fallback_gain = false;
+    char prefix[16];
+
+    if (!dir)
+        return -1;
+    memset(prefix, 0, sizeof(prefix));
+    if (strlen(key) >= 9 && key[4] == ':' && key[9] == ':')
+        memcpy(prefix, key, 10);
+
+    for (entry = readdir(dir); entry; entry = readdir(dir)) {
+        struct pad_probe probe;
+        char node[64];
+        int fd;
+        int rw;
+
+        if (strncmp(entry->d_name, "event", 5) != 0)
+            continue;
+        join_path(node, sizeof(node), INPUT_DIR, entry->d_name);
+        fd = open(node, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        if (!probe_pad(fd, &probe)) {
+            close(fd);
+            continue;
+        }
+        close(fd);
+        if (strcmp(probe.key, key) != 0) {
+            if (!prefix[0] || strncmp(probe.key, prefix, 10) != 0 ||
+                fallback_fd >= 0) {
+                continue;
+            }
+            rw = open(node, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+            if (rw >= 0) {
+                fallback_fd = rw;
+                fallback_gain = probe.has_ff_gain;
+            }
+            continue;
+        }
+        rw = open(node, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        if (rw >= 0) {
+            if (fallback_fd >= 0)
+                close(fallback_fd);
+            if (has_ff_gain)
+                *has_ff_gain = probe.has_ff_gain;
+            closedir(dir);
+            return rw;
+        }
+    }
+    closedir(dir);
+    if (has_ff_gain)
+        *has_ff_gain = fallback_gain;
+    return fallback_fd;
+}
+
+static bool on_rumble_test(struct input_ctx *ctx, const char *key, int pct)
+{
+    struct daemon *d =
+        (struct daemon *)((char *)ctx - offsetof(struct daemon, ctx));
+    int fd = -1;
+    bool owned = false;
+    bool has_gain = false;
+    struct ff_effect effect;
+    struct input_event ev;
+
+    if (!d || !key || !key[0])
+        return false;
+    rumble_test_stop(d);
+    if (pct <= 0)
+        return true;
+
+    for (int i = 0; i < FUSION_MAX_PADS; i++) {
+        struct pad_handle *pad = &d->pads[i];
+
+        if (pad->fd >= 0 && pad->writable && !strcmp(pad->key, key)) {
+            fd = pad->fd;
+            pad_apply_rumble_gain(pad, pct);
+            break;
+        }
+    }
+    if (fd < 0) {
+        fd = find_ungrabbed_pad_fd(key, &has_gain);
+        if (fd < 0) {
+            ah_logf(AH_LOG_WARN, "fusion: test rumble %s: pad not found", key);
+            return false;
+        }
+        owned = true;
+        if (has_gain) {
+            memset(&ev, 0, sizeof(ev));
+            ev.type = EV_FF;
+            ev.code = FF_GAIN;
+            ev.value = (pct >= 100) ? 0xffff : (pct * 0xffff) / 100;
+            write(fd, &ev, sizeof(ev));
+        }
+    }
+    if (!upload_test_ff_effect(fd, pct, &effect)) {
+        ah_logf(AH_LOG_WARN, "fusion: test rumble %s EVIOCSFF: %s", key,
+                strerror(errno));
+        if (owned)
+            close(fd);
+        return false;
+    }
+    memset(&ev, 0, sizeof(ev));
+    ev.type = EV_FF;
+    ev.code = (uint16_t)effect.id;
+    ev.value = 1;
+    if (write(fd, &ev, sizeof(ev)) < 0) {
+        ah_logf(AH_LOG_WARN, "fusion: test rumble %s EV_FF: %s", key,
+                strerror(errno));
+        ioctl(fd, EVIOCRMFF, effect.id);
+        if (owned)
+            close(fd);
+        return false;
+    }
+    d->rumble_test_fd = fd;
+    d->rumble_test_owned = owned;
+    d->rumble_test_eff_id = effect.id;
+    d->rumble_test_stop_ms = ah_now_ms() + 210;
+    ah_logf(AH_LOG_INFO, "fusion: test rumble %s at %d%%", key, pct);
+    return true;
 }
 
 static void ff_relay(struct daemon *d, int id, int value)
@@ -2619,6 +2823,9 @@ static void daemon_tick(struct daemon *d)
         mcu_send_init(d->mcu_fd);
     }
 
+    if (d->rumble_test_fd >= 0 && now >= d->rumble_test_stop_ms)
+        rumble_test_stop(d);
+
     sync_grab(d);
 }
 
@@ -2630,6 +2837,8 @@ int main(void)
     memset(&d, 0, sizeof(d));
     d.mcu_fd = d.uinput_fd = d.pointer_fd = d.own_fd = d.notify_fd = -1;
     d.syskey_fd = -1;
+    d.rumble_test_fd = -1;
+    d.rumble_test_eff_id = -1;
     for (int i = 0; i < FUSION_MAX_PADS; i++) {
         d.pads[i].fd = -1;
         d.pads[i].shadow_fd = -1;
@@ -2650,6 +2859,7 @@ int main(void)
     fusion_defaults(&d.fusion);
     fusion_settings_read(&d.fusion);
     d.ctx.fusion = &d.fusion;
+    d.ctx.on_rumble_test = on_rumble_test;
 
     syskey_defaults(&d.syskey);
     syskey_read_props(&d.syskey, NULL, NULL);
@@ -2781,6 +2991,14 @@ int main(void)
             if (syskey_ms >= 0 && syskey_ms < timeout)
                 timeout = syskey_ms;
         }
+        if (d.rumble_test_fd >= 0) {
+            int r_ms = (int)(d.rumble_test_stop_ms - ah_now_ms());
+
+            if (r_ms < 0)
+                r_ms = 0;
+            if (r_ms < timeout)
+                timeout = r_ms;
+        }
         rc = poll(fds, (nfds_t)nfds, timeout);
         if (rc < 0) {
             if (errno == EINTR)
@@ -2891,6 +3109,7 @@ int main(void)
         pointer_release(&d.pointer_pads[i], d.grabbed ? NULL : pointer_emit,
                         &d, &d.pointer_shared);
     pointer_destroy(&d);
+    rumble_test_stop(&d);
     pad_drop_all(&d);
     control_destroy(d.control);
     if (d.own_fd >= 0)

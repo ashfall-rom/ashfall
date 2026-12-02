@@ -16,6 +16,7 @@
  *   FUSION LAYOUT <key> <mode> -> OK | ERR <reason>
  *   FUSION REMAP <key> <map>  -> OK | ERR <reason>   (map: 304->305,305->304)
  *   FUSION RUMBLE <key> <pct> -> OK | ERR <reason>   (0..100%)
+ *   FUSION TEST_RUMBLE <key> <pct> -> OK | ERR <reason> (200 ms test pulse)
  *   FUSION RESCAN             -> OK   (fresh /dev/input scan on the next tick)
  *   The fusion grammar is fixed by docs/phase6.md §9.8.
  *
