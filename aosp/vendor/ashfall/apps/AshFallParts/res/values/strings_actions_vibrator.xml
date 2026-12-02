@@ -12,7 +12,7 @@
     <!-- Vibration & haptics -->
     <string name="controller_vibration_category">Vibration &amp; haptics</string>
     <string name="controller_haptics_strength_title">Device haptics strength</string>
-    <string name="controller_haptics_strength_summary">Scales system haptics and feedback from 0% to 100% (5% steps)</string>
+    <string name="controller_haptics_strength_summary" formatted="false">Scales system haptics and feedback from 0% to 100% (5% steps)</string>
     <string name="controller_pad_rumble_title">%1$s rumble</string>
     <string name="controller_pad_rumble_summary">Controller vibration strength (%1$s)</string>
     <string name="controller_pad_rumble_none">No external controllers connected</string>
