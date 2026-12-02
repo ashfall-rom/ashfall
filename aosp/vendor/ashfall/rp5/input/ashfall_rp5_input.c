@@ -53,6 +53,7 @@
 #include "session.h"
 #include "shadow.h"
 #include "syskey.h"
+#include "touchmap.h"
 #include "uinput_dev.h"
 
 #include <dirent.h>
@@ -248,10 +249,11 @@ struct daemon {
 
     int mcu_fd;
     int uinput_fd;
-    int pointer_fd; /* external-display pointer device, -1 while off (#131) */
-    int syskey_fd;  /* Home/Back/Menu keyboard device (#185) */
-    int own_fd;    /* our own event node, for EV_FF play events */
-    int notify_fd; /* inotify watch on /dev/input */
+    int pointer_fd;  /* external-display pointer device, -1 while off (#131) */
+    int syskey_fd;   /* Home/Back/Menu keyboard device (#185) */
+    int touchmap_fd; /* MT-B virtual touchscreen for button mapper, -1 while off */
+    int own_fd;      /* our own event node, for EV_FF play events */
+    int notify_fd;   /* inotify watch on /dev/input */
 
     bool fusion_device; /* the uinput device currently is the fusion pad */
     bool grabbed;       /* a tester owns GRAB ON */
@@ -267,6 +269,10 @@ struct daemon {
     struct pointer_state pointer_pads[FUSION_MAX_PADS];
     struct pointer_shared pointer_shared;
     bool pointer_consume_prev; /* last pointer_consume() state, for reconcile */
+
+    struct touchmap_state touchmap;
+    bool touchmap_pads_prev;
+    bool capturing_prev;
 
     uint8_t rx[4096];
     size_t rx_len;
@@ -516,6 +522,99 @@ static int create_syskey_uinput(struct daemon *d)
     return fd;
 }
 
+/* --- Screen button mapper MT-B touchscreen -------------------------------- */
+
+static int create_touchmap_uinput(struct daemon *d)
+{
+    struct uinput_dev_spec spec;
+    bool rumble = false;
+    int fd;
+
+    touchmap_uinput_spec(&spec);
+    fd = uinput_dev_create(&uinput_ops, &spec, &rumble);
+    if (fd < 0) {
+        ah_logf(AH_LOG_ERROR, "uinput %s: %s", spec.name, strerror(errno));
+        d->ctx.touchmap_dev_open = false;
+        return -1;
+    }
+    d->ctx.touchmap_dev_open = true;
+    ah_logf(AH_LOG_INFO, "uinput %s created (%04x:%04x, %d bindings, %d sticks)",
+            spec.name, spec.vendor, spec.product, d->touchmap.active.binding_count,
+            d->touchmap.active.stick_count);
+    return fd;
+}
+
+static void touchmap_destroy(struct daemon *d)
+{
+    if (!d)
+        return;
+    d->ctx.touchmap_dev_open = false;
+    if (d->touchmap_fd < 0)
+        return;
+    ioctl(d->touchmap_fd, UI_DEV_DESTROY);
+    close(d->touchmap_fd);
+    d->touchmap_fd = -1;
+}
+
+static void touchmap_emit(void *ctx, uint16_t type, uint16_t code,
+                          int32_t value)
+{
+    struct daemon *d = ctx;
+    struct input_event ev;
+
+    if (!d || d->touchmap_fd < 0 || d->grabbed ||
+        control_capturing(d->control))
+        return;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.code = code;
+    ev.value = value;
+    if (write_all(d->touchmap_fd, &ev, sizeof(ev)) < 0) {
+        ah_logf(AH_LOG_ERROR, "touchmap uinput write failed: %s; destroying",
+                strerror(errno));
+        touchmap_destroy(d);
+    }
+}
+
+static void on_touchmap_changed(struct input_ctx *ctx, bool commit)
+{
+    struct daemon *d = (struct daemon *)((char *)ctx - offsetof(struct daemon, ctx));
+    bool suppressed = d->grabbed || control_capturing(d->control);
+
+    if (commit)
+        touchmap_commit(&d->touchmap, suppressed ? NULL : touchmap_emit, d);
+    else
+        touchmap_off(&d->touchmap, suppressed ? NULL : touchmap_emit, d);
+
+    if (touchmap_active(&d->touchmap)) {
+        if (d->touchmap_fd < 0)
+            d->touchmap_fd = create_touchmap_uinput(d);
+    } else {
+        touchmap_destroy(d);
+    }
+}
+
+static void capture_on_key(void *ctx, uint16_t code, int value, const char *name)
+{
+    struct daemon *d = ctx;
+
+    control_send_capture_key(d->control, code, value, name);
+}
+
+static void capture_on_stick(void *ctx, int stick_id)
+{
+    struct daemon *d = ctx;
+
+    control_send_capture_stick(d->control, stick_id);
+}
+
+static void touchmap_capture_notify(struct daemon *d)
+{
+    if (!control_capturing(d->control))
+        return;
+    touchmap_capture_poll(&d->touchmap, capture_on_key, capture_on_stick, d);
+}
+
 static void pointer_destroy(struct daemon *d)
 {
     if (!d || d->pointer_fd < 0)
@@ -635,7 +734,8 @@ static bool pointer_consume(const struct daemon *d)
  * (the fusion classify rule). */
 static bool pads_wanted(const struct daemon *d)
 {
-    return d->fusion.enabled || d->pointer.on;
+    return d->fusion.enabled || d->pointer.on ||
+           touchmap_active(&d->touchmap) || control_capturing(d->control);
 }
 
 /* Ungrab, close and forget one pad slot (no registry or log side effects). */
@@ -1006,36 +1106,71 @@ static bool pad_event(struct daemon *d, struct pad_handle *pad,
                       int index, bool consume, const struct input_event *ev)
 {
     struct shadow_sink sink;
+    int pad_slot = (int)(pad - d->pads);
+    bool suppressed = d->grabbed || control_capturing(d->control);
+    struct input_event routed = *ev;
 
     if (ev->type == EV_KEY) {
-        if (consume && ev->code == FUSION_POINTER_OWNED_KEY) {
-            pad_pointer_key_feed(ps, ev);
+        touchmap_pad_key(&d->touchmap, pad_slot, ev->code, ev->value,
+                         ah_now_ms(), suppressed ? NULL : touchmap_emit, d);
+        touchmap_capture_notify(d);
+        if (touchmap_consumes_key(&d->touchmap, ev->code))
+            routed.value = 0;
+
+        if (consume && routed.code == FUSION_POINTER_OWNED_KEY) {
+            pad_pointer_key_feed(ps, &routed);
             if (index >= 0)
                 return true; /* consumed before the merge */
         } else if (index >= 0) {
             /* The device capabilities are fixed at creation; merging a code
              * we never advertised would only add phantom state. */
-            if (fusion_key_supported(ev->code))
-                fusion_key_event(&d->fusion, index, ev->code, ev->value);
+            if (fusion_key_supported(routed.code))
+                fusion_key_event(&d->fusion, index, routed.code, routed.value);
             return true;
         }
     } else if (ev->type == EV_ABS) {
         int slot = ev->code <= ABS_MAX ? pad->axis_slot[ev->code] : -1;
 
+        if (slot >= 0) {
+            int32_t scaled =
+                fusion_pad_rescale(&pad->absinfo[ev->code], slot, ev->value);
+
+            touchmap_pad_abs(&d->touchmap, pad_slot, slot, scaled, ah_now_ms(),
+                             suppressed ? NULL : touchmap_emit, d);
+            touchmap_capture_notify(d);
+        }
+
+        if (slot >= 0 && touchmap_consumes_axis(&d->touchmap, slot)) {
+            if (index >= 0) {
+                fusion_abs_event(&d->fusion, index, slot, 0, ah_now_ms());
+                return true;
+            }
+            if (pad->shadow_fd >= 0 && ev->code <= ABS_MAX &&
+                pad->shadow_st.last[ev->code] != 0) {
+                sink.fd = pad->shadow_fd;
+                sink.failed = false;
+                pad->shadow_st.last[ev->code] = 0;
+                pad->shadow_st.pending = true;
+                shadow_emit(&sink, EV_ABS, ev->code, 0);
+                return !sink.failed;
+            }
+            return true;
+        }
+
         if (slot >= 0 && fusion_slot_pointer_owned(slot)) {
             if (consume) {
-                pad_pointer_axis_feed(ps, pad, ev, slot);
+                pad_pointer_axis_feed(ps, pad, &routed, slot);
                 if (index >= 0)
                     return true; /* consumed before the merge */
             } else if (index >= 0) {
                 /* No live pointer device: the pad keeps its full mapping. */
-                fusion_abs_event(&d->fusion, index, slot, ev->value,
+                fusion_abs_event(&d->fusion, index, slot, routed.value,
                                  ah_now_ms());
                 return true;
             }
         } else if (index >= 0) {
             if (slot >= 0)
-                fusion_abs_event(&d->fusion, index, slot, ev->value,
+                fusion_abs_event(&d->fusion, index, slot, routed.value,
                                  ah_now_ms());
             return true;
         }
@@ -1047,8 +1182,8 @@ static bool pad_event(struct daemon *d, struct pad_handle *pad,
         return true;
     sink.fd = pad->shadow_fd;
     sink.failed = false;
-    shadow_route_event(src, &pad->shadow_st, consume, ev->type, ev->code,
-                       ev->value, shadow_emit, &sink);
+    shadow_route_event(src, &pad->shadow_st, consume, routed.type, routed.code,
+                       routed.value, shadow_emit, &sink);
     return !sink.failed;
 }
 
@@ -1227,6 +1362,11 @@ static void pad_drop(struct daemon *d, int slot, const char *reason)
 
     if (pad->fd < 0)
         return;
+    touchmap_pad_clear(&d->touchmap, slot, ah_now_ms(),
+                       (d->grabbed || control_capturing(d->control))
+                           ? NULL
+                           : touchmap_emit,
+                       d);
     /* A pad unplugged mid-press releases everything, including the pointer
      * buttons it held: the shared bus only lifts the device's button when no
      * other source still holds it (#250). */
@@ -1273,7 +1413,8 @@ static void pad_scan(struct daemon *d)
      * device to consume for: grabbing a pad with no shadow and no merge
      * would make it invisible to Android for nothing.  The next scan (or
      * pointer_retry) attaches it. */
-    if (!d->fusion.enabled && d->pointer_fd < 0)
+    if (!d->fusion.enabled && d->pointer_fd < 0 &&
+        !touchmap_active(&d->touchmap) && !control_capturing(d->control))
         return;
     dir = opendir(INPUT_DIR);
     if (!dir) {
@@ -1912,6 +2053,8 @@ static void mcu_release_state(struct daemon *d)
     if (!d->grabbed)
         pointer_release(&d->pointer, pointer_emit, d, &d->pointer_shared);
     syskey_release_all(&d->syskey, syskey_emit, d);
+    if (!d->grabbed && !control_capturing(d->control))
+        touchmap_release_all(&d->touchmap, touchmap_emit, d);
     d->good_frames = 0;
 }
 
@@ -1990,6 +2133,14 @@ static void handle_status(struct daemon *d, const uint8_t *data, size_t len)
     pad_keys = keys;
     pointer_route(d, &pad_keys, pad_axes);
 
+    touchmap_mcu_frame(&d->touchmap, keys, mcu_keymap, MCU_BIT_HOME,
+                       MCU_BIT_BACK, axes, now_ms,
+                       (d->grabbed || control_capturing(d->control))
+                           ? NULL
+                           : touchmap_emit,
+                       d);
+    touchmap_capture_notify(d);
+
     if (d->grabbed) {
         /*
          * GRAB ON: every button (including Home, Back, Select, Start and B) is
@@ -2006,6 +2157,11 @@ static void handle_status(struct daemon *d, const uint8_t *data, size_t len)
     }
 
     syskey_route(d, pad_keys, now_ms);
+
+    if (control_capturing(d->control))
+        return;
+
+    touchmap_mask_mcu(&d->touchmap, &pad_keys, pad_axes);
 
     if (d->fusion_device) {
         mcu_to_fusion(d, pad_keys, pad_axes, now_ms);
@@ -2246,6 +2402,7 @@ static void sync_grab(struct daemon *d)
         for (int i = 0; i < FUSION_MAX_PADS; i++)
             pointer_release(&d->pointer_pads[i], pointer_emit, d,
                             &d->pointer_shared);
+        touchmap_release_all(&d->touchmap, touchmap_emit, d);
         ah_logf(AH_LOG_INFO, "GRAB ON: uinput output suppressed");
     } else {
         d->prev_keys = 0;
@@ -2566,6 +2723,32 @@ static void daemon_tick(struct daemon *d)
                 pointer_tick(&d->pointer_pads[i], now, pointer_emit, d,
                              &d->pointer_shared);
         }
+        if (!control_capturing(d->control))
+            touchmap_tick(&d->touchmap, now, touchmap_emit, d);
+    }
+
+    {
+        bool cap = control_capturing(d->control);
+
+        if (cap && !d->capturing_prev)
+            touchmap_release_all(&d->touchmap, touchmap_emit, d);
+        d->capturing_prev = cap;
+    }
+
+    {
+        bool tmap_pads = !d->fusion.enabled && !d->pointer.on &&
+                         (touchmap_active(&d->touchmap) ||
+                          control_capturing(d->control));
+
+        if (tmap_pads != d->touchmap_pads_prev) {
+            d->touchmap_pads_prev = tmap_pads;
+            if (tmap_pads) {
+                d->last_scan_ms = 0;
+                pad_scan(d);
+            } else {
+                pad_drop_all(d);
+            }
+        }
     }
 
     if (d->uinput_fd >= 0 && d->fusion.enabled != d->fusion_device)
@@ -2593,9 +2776,10 @@ static void daemon_tick(struct daemon *d)
             d->last_self_ms = now;
             d->own_fd = open_self_node();
         }
-    } else if (d->pointer.on) {
-        /* Pointer-only mode: the same 2 s / hotplug cadence, attaching and
-         * re-attaching shadow pads while the pointer device exists. */
+    } else if (d->pointer.on || touchmap_active(&d->touchmap) ||
+               control_capturing(d->control)) {
+        /* Pointer-only or touchmap-only mode: the same 2 s / hotplug cadence,
+         * attaching and re-attaching shadow pads. */
         if (d->uinput_fd >= 0 &&
             (d->last_scan_ms == 0 || now - d->last_scan_ms >= FUSION_SCAN_MS)) {
             int attached = pad_attached_count(d);
@@ -2604,7 +2788,7 @@ static void daemon_tick(struct daemon *d)
             fusion_check_missing(d);
             pad_scan(d);
             if (pad_attached_count(d) != attached)
-                ah_logf(AH_LOG_INFO, "pointer: scan: %d pad(s) attached",
+                ah_logf(AH_LOG_INFO, "shadow: scan: %d pad(s) attached",
                         pad_attached_count(d));
         }
     }
@@ -2632,7 +2816,8 @@ int main(void)
     struct sigaction sa;
 
     memset(&d, 0, sizeof(d));
-    d.mcu_fd = d.uinput_fd = d.pointer_fd = d.own_fd = d.notify_fd = -1;
+    d.mcu_fd = d.uinput_fd = d.pointer_fd = d.touchmap_fd = d.own_fd =
+        d.notify_fd = -1;
     d.syskey_fd = -1;
     for (int i = 0; i < FUSION_MAX_PADS; i++) {
         d.pads[i].fd = -1;
@@ -2657,6 +2842,10 @@ int main(void)
 
     syskey_defaults(&d.syskey);
     syskey_read_props(&d.syskey, NULL, NULL);
+
+    touchmap_init(&d.touchmap);
+    d.ctx.touchmap = &d.touchmap;
+    d.ctx.on_touchmap_changed = on_touchmap_changed;
 
     /* External-display pointer (#131): off by default; the AshFall Parts switch
      * in the Fusion QS dialog is the only writer.  #250 gives every source its
@@ -2785,6 +2974,13 @@ int main(void)
             if (syskey_ms >= 0 && syskey_ms < timeout)
                 timeout = syskey_ms;
         }
+        if (d.touchmap_fd >= 0 && !d.grabbed &&
+            !control_capturing(d.control)) {
+            int tmap_ms = touchmap_timeout_ms(&d.touchmap, ah_now_ms());
+
+            if (tmap_ms >= 0 && tmap_ms < timeout)
+                timeout = tmap_ms;
+        }
         rc = poll(fds, (nfds_t)nfds, timeout);
         if (rc < 0) {
             if (errno == EINTR)
@@ -2895,6 +3091,12 @@ int main(void)
         pointer_release(&d.pointer_pads[i], d.grabbed ? NULL : pointer_emit,
                         &d, &d.pointer_shared);
     pointer_destroy(&d);
+    touchmap_release_all(&d.touchmap,
+                         (d.grabbed || control_capturing(d.control))
+                             ? NULL
+                             : touchmap_emit,
+                         &d);
+    touchmap_destroy(&d);
     pad_drop_all(&d);
     control_destroy(d.control);
     if (d.own_fd >= 0)

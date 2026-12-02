@@ -18,6 +18,7 @@ cc_binary {
         "session.c",
         "shadow.c",
         "syskey.c",
+        "touchmap.c",
         "uinput_dev.c",
     ],
     cflags: [

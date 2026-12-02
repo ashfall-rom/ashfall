@@ -14,6 +14,7 @@
 #include "session.h"
 #include "shadow.h"
 #include "syskey.h"
+#include "touchmap.h"
 #include "uinput_dev.h"
 
 #include <errno.h>
@@ -3053,6 +3054,394 @@ static void test_fusion_rumble(void)
     unsetenv(PROP_PAD_RUMBLE);
 }
 
+/* --- Feature #5: native M:N touch mapper -------------------------------- */
+
+static void test_uinput_touchmap_device(void)
+{
+    struct uinput_dev_spec spec;
+    struct uinput_dev_ops ops;
+    struct uinput_fake fake;
+    const struct uinput_abs_setup *setup;
+    bool rumble = true;
+    int fd;
+
+    spec_poison(&spec);
+    touchmap_uinput_spec(&spec);
+    fake_init(&fake, &ops);
+    fd = uinput_dev_create(&ops, &spec, &rumble);
+    CHECK(fd >= 0);
+    CHECK(!rumble);
+    CHECK(strcmp(fake.setup.name, TOUCHMAP_NAME) == 0);
+    CHECK_EQ(fake.setup.id.vendor, TOUCHMAP_VID);
+    CHECK_EQ(fake.setup.id.product, TOUCHMAP_PID);
+    CHECK_EQ(call_count_of(&fake, UI_SET_EVBIT, EV_KEY), 1);
+    CHECK_EQ(call_count_of(&fake, UI_SET_KEYBIT, BTN_TOUCH), 1);
+    CHECK_EQ(call_count_of(&fake, UI_SET_EVBIT, EV_ABS), 1);
+    CHECK_EQ(call_count_of(&fake, UI_SET_EVBIT, EV_REL), 0);
+    CHECK_EQ(call_count_of(&fake, UI_SET_EVBIT, EV_FF), 0);
+    CHECK_EQ(call_count_of(&fake, UI_SET_PROPBIT, INPUT_PROP_DIRECT), 1);
+    setup = abs_setup_of(&fake, ABS_MT_SLOT);
+    CHECK(setup != NULL);
+    if (setup) {
+        CHECK_EQ(setup->absinfo.minimum, 0);
+        CHECK_EQ(setup->absinfo.maximum, TOUCHMAP_MAX_SLOTS - 1);
+    }
+    setup = abs_setup_of(&fake, ABS_MT_POSITION_X);
+    CHECK(setup != NULL);
+    if (setup) {
+        CHECK_EQ(setup->absinfo.minimum, 0);
+        CHECK_EQ(setup->absinfo.maximum, TOUCHMAP_COORD_MAX);
+    }
+    CHECK(touchmap_is_self(TOUCHMAP_VID, TOUCHMAP_PID, TOUCHMAP_NAME));
+    CHECK(!touchmap_is_self(0x045e, 0x028e, "Xbox"));
+}
+
+static const uint16_t test_mcu_keymap[16] = {
+    BTN_TL, BTN_TR, BTN_SELECT, BTN_START, BTN_THUMBL, BTN_THUMBR,
+    KEY_HOMEPAGE, KEY_BACK, 0, 0, 0, 0, BTN_X, BTN_Y, BTN_A, BTN_B,
+};
+
+static void test_touchmap_mn_and_combos(void)
+{
+    struct touchmap_state ts;
+    struct touchmap_binding b;
+    struct pointer_capture cap;
+    char err[128];
+    int axes[8] = {0};
+
+    touchmap_init(&ts);
+    touchmap_stage_clear(&ts);
+
+    /* 1 -> M: BTN_A (bit 14) triggers widget 1 at (2000,3000) and widget 2 at
+     * (8000,7000). */
+    memset(&b, 0, sizeof(b));
+    b.widget_id = 1;
+    b.mode = TMAP_MODE_HOLD;
+    b.x = 2000;
+    b.y = 3000;
+    b.keys[0] = BTN_A;
+    b.key_count = 1;
+    CHECK(touchmap_stage_add(&ts, &b, err, sizeof(err)));
+
+    b.widget_id = 2;
+    b.x = 8000;
+    b.y = 7000;
+    CHECK(touchmap_stage_add(&ts, &b, err, sizeof(err)));
+
+    /* N -> 1: BTN_B (bit 15) and BTN_X (bit 12) share widget 3 at (5000,5000). */
+    b.widget_id = 3;
+    b.x = 5000;
+    b.y = 5000;
+    b.keys[0] = BTN_B;
+    b.key_count = 1;
+    CHECK(touchmap_stage_add(&ts, &b, err, sizeof(err)));
+
+    b.keys[0] = BTN_X;
+    b.passthrough = true;
+    CHECK(touchmap_stage_add(&ts, &b, err, sizeof(err)));
+
+    /* Combo: L1 (bit 0) + Y (bit 13) -> widget 4. */
+    b.widget_id = 4;
+    b.x = 1500;
+    b.y = 1500;
+    b.passthrough = false;
+    b.keys[0] = BTN_TL;
+    b.keys[1] = BTN_Y;
+    b.key_count = 2;
+    CHECK(touchmap_stage_add(&ts, &b, err, sizeof(err)));
+
+    touchmap_commit(&ts, NULL, NULL);
+    CHECK(touchmap_active(&ts));
+
+    /* Press BTN_A -> 2 slots down simultaneously. */
+    memset(&cap, 0, sizeof(cap));
+    touchmap_mcu_frame(&ts, 1u << 14, test_mcu_keymap, 6, 7, axes, 1000,
+                       capture_emit, &cap);
+    CHECK_EQ(ts.active_count, 2);
+    CHECK_EQ(capture_count(&cap, EV_KEY, BTN_TOUCH, 1), 1);
+    CHECK_EQ(capture_count(&cap, EV_ABS, ABS_MT_POSITION_X, 2000), 1);
+    CHECK_EQ(capture_count(&cap, EV_ABS, ABS_MT_POSITION_X, 8000), 1);
+    CHECK_EQ(capture_count(&cap, EV_SYN, SYN_REPORT, 0), 1);
+
+    /* Consumption: BTN_A is consumed, BTN_X is passthrough, combo not held so
+     * BTN_TL is not consumed yet. */
+    CHECK(touchmap_consumes_key(&ts, BTN_A));
+    CHECK(touchmap_consumes_key(&ts, BTN_B));
+    CHECK(!touchmap_consumes_key(&ts, BTN_X));
+    CHECK(!touchmap_consumes_key(&ts, BTN_TL));
+
+    uint16_t mask_keys = (1u << 14) | (1u << 12) | (1u << 0);
+    touchmap_mask_mcu(&ts, &mask_keys, axes);
+    CHECK((mask_keys & (1u << 14)) == 0);
+    CHECK((mask_keys & (1u << 12)) != 0);
+    CHECK((mask_keys & (1u << 0)) != 0);
+
+    /* Release A. */
+    memset(&cap, 0, sizeof(cap));
+    touchmap_mcu_frame(&ts, 0, test_mcu_keymap, 6, 7, axes, 1020, capture_emit,
+                       &cap);
+    CHECK_EQ(ts.active_count, 0);
+    CHECK_EQ(capture_count(&cap, EV_KEY, BTN_TOUCH, 0), 1);
+
+    /* N -> 1 seamless handoff between BTN_B (MCU) and BTN_X (external pad). */
+    memset(&cap, 0, sizeof(cap));
+    touchmap_mcu_frame(&ts, 1u << 15, test_mcu_keymap, 6, 7, axes, 1100,
+                       capture_emit, &cap);
+    CHECK_EQ(ts.active_count, 1);
+    touchmap_pad_key(&ts, 0, BTN_X, 1, 1110, capture_emit, &cap);
+    CHECK_EQ(ts.active_count, 1);
+    /* Release BTN_B while pad holds BTN_X -> still 1 active slot. */
+    touchmap_mcu_frame(&ts, 0, test_mcu_keymap, 6, 7, axes, 1120, capture_emit,
+                       &cap);
+    CHECK_EQ(ts.active_count, 1);
+    /* Release BTN_X -> 0 active slots. */
+    touchmap_pad_key(&ts, 0, BTN_X, 0, 1130, capture_emit, &cap);
+    CHECK_EQ(ts.active_count, 0);
+
+    /* Combo L1 + Y: L1 alone does nothing, L1+Y activates widget 4. */
+    touchmap_mcu_frame(&ts, 1u << 0, test_mcu_keymap, 6, 7, axes, 1200,
+                       capture_emit, &cap);
+    CHECK_EQ(ts.active_count, 0);
+    touchmap_mcu_frame(&ts, (1u << 0) | (1u << 13), test_mcu_keymap, 6, 7, axes,
+                       1210, capture_emit, &cap);
+    CHECK_EQ(ts.active_count, 1);
+    CHECK(touchmap_consumes_key(&ts, BTN_TL));
+    CHECK(touchmap_consumes_key(&ts, BTN_Y));
+    touchmap_mcu_frame(&ts, 0, test_mcu_keymap, 6, 7, axes, 1220, capture_emit,
+                       &cap);
+    CHECK_EQ(ts.active_count, 0);
+}
+
+static void test_touchmap_turbo_swipe_trigger_dpad(void)
+{
+    struct touchmap_state ts;
+    struct touchmap_binding b;
+    struct pointer_capture cap;
+    char err[128];
+    int axes[8] = {0};
+
+    touchmap_init(&ts);
+    touchmap_stage_clear(&ts);
+
+    /* Turbo on L2 trigger with threshold 150, period 100 ms (50 ms on/off). */
+    memset(&b, 0, sizeof(b));
+    b.widget_id = 10;
+    b.mode = TMAP_MODE_TURBO;
+    b.x = 4000;
+    b.y = 4000;
+    b.param_ms = 100;
+    b.trigger_thresh = 150;
+    b.keys[0] = BTN_TL2;
+    b.key_count = 1;
+    CHECK(touchmap_stage_add(&ts, &b, err, sizeof(err)));
+
+    /* Swipe on D-pad Right (BTN_DPAD_RIGHT) from (1000,5000) -> (3000,5000). */
+    memset(&b, 0, sizeof(b));
+    b.widget_id = 11;
+    b.mode = TMAP_MODE_SWIPE;
+    b.x = 1000;
+    b.y = 5000;
+    b.x2 = 3000;
+    b.y2 = 5000;
+    b.param_ms = 100;
+    b.keys[0] = BTN_DPAD_RIGHT;
+    b.key_count = 1;
+    CHECK(touchmap_stage_add(&ts, &b, err, sizeof(err)));
+
+    touchmap_commit(&ts, NULL, NULL);
+
+    /* L2 at 100 (<150) does not trigger. */
+    axes[FUSION_AXIS_L2] = 100;
+    memset(&cap, 0, sizeof(cap));
+    touchmap_mcu_frame(&ts, 0, test_mcu_keymap, 6, 7, axes, 2000, capture_emit,
+                       &cap);
+    CHECK_EQ(ts.active_count, 0);
+
+    /* L2 at 200 (>=150) triggers turbo down, then tick toggles off and on. */
+    axes[FUSION_AXIS_L2] = 200;
+    touchmap_mcu_frame(&ts, 0, test_mcu_keymap, 6, 7, axes, 2000, capture_emit,
+                       &cap);
+    CHECK_EQ(ts.active_count, 1);
+    touchmap_tick(&ts, 2050, capture_emit, &cap);
+    CHECK_EQ(ts.active_count, 0);
+    touchmap_tick(&ts, 2100, capture_emit, &cap);
+    CHECK_EQ(ts.active_count, 1);
+    axes[FUSION_AXIS_L2] = 0;
+    touchmap_mcu_frame(&ts, 0, test_mcu_keymap, 6, 7, axes, 2110, capture_emit,
+                       &cap);
+    CHECK_EQ(ts.active_count, 0);
+
+    /* D-pad Right swipe. */
+    axes[FUSION_AXIS_HATX] = 1;
+    memset(&cap, 0, sizeof(cap));
+    touchmap_mcu_frame(&ts, 1u << 11, test_mcu_keymap, 6, 7, axes, 3000,
+                       capture_emit, &cap);
+    CHECK_EQ(ts.active_count, 1);
+    CHECK_EQ(capture_count(&cap, EV_ABS, ABS_MT_POSITION_X, 1000), 1);
+    touchmap_tick(&ts, 3050, capture_emit, &cap);
+    CHECK_EQ(ts.active_count, 1);
+    CHECK_EQ(capture_count(&cap, EV_ABS, ABS_MT_POSITION_X, 2000), 1);
+    touchmap_tick(&ts, 3100, capture_emit, &cap);
+    CHECK_EQ(ts.active_count, 0);
+    CHECK_EQ(capture_count(&cap, EV_ABS, ABS_MT_POSITION_X, 3000), 1);
+}
+
+static void test_touchmap_sticks(void)
+{
+    struct touchmap_state ts;
+    struct touchmap_stick s;
+    struct pointer_capture cap;
+    char err[128];
+    int axes[8] = {0};
+
+    touchmap_init(&ts);
+    touchmap_stage_clear(&ts);
+
+    /* Left stick = virtual pad centered at (2000, 7000), radius 1000, dz 10%. */
+    memset(&s, 0, sizeof(s));
+    s.stick_id = 0;
+    s.mode = TMAP_STICK_PAD;
+    s.cx = 2000;
+    s.cy = 7000;
+    s.radius = 1000;
+    s.deadzone_pct = 10;
+    s.sensitivity = 50;
+    CHECK(touchmap_stage_stick(&ts, &s, err, sizeof(err)));
+
+    /* Right stick = camera swipe centered at (7500, 5000), box radius 500. */
+    s.stick_id = 1;
+    s.mode = TMAP_STICK_CAMERA;
+    s.cx = 7500;
+    s.cy = 5000;
+    s.radius = 500;
+    s.deadzone_pct = 10;
+    s.sensitivity = 100;
+    CHECK(touchmap_stage_stick(&ts, &s, err, sizeof(err)));
+
+    touchmap_commit(&ts, NULL, NULL);
+
+    /* Left stick deflected fully right -> first touches center, then moves to
+     * (3000, 7000). */
+    axes[FUSION_AXIS_LX] = 32767;
+    memset(&cap, 0, sizeof(cap));
+    touchmap_mcu_frame(&ts, 0, test_mcu_keymap, 6, 7, axes, 4000, capture_emit,
+                       &cap);
+    CHECK_EQ(ts.active_count, 1);
+    CHECK_EQ(capture_count(&cap, EV_ABS, ABS_MT_POSITION_X, 2000), 1);
+    CHECK_EQ(capture_count(&cap, EV_ABS, ABS_MT_POSITION_X, 3000), 1);
+    CHECK_EQ(capture_count(&cap, EV_SYN, SYN_REPORT, 0), 2);
+
+    /* Return left stick to rest -> released. */
+    axes[FUSION_AXIS_LX] = 0;
+    touchmap_mcu_frame(&ts, 0, test_mcu_keymap, 6, 7, axes, 4020, capture_emit,
+                       &cap);
+    CHECK_EQ(ts.active_count, 0);
+
+    /* Right stick deflected right -> camera swipe advances and eventually
+     * lifts and recenters when exceeding box radius 500. */
+    axes[FUSION_AXIS_RX] = 32767;
+    memset(&cap, 0, sizeof(cap));
+    touchmap_mcu_frame(&ts, 0, test_mcu_keymap, 6, 7, axes, 5000, capture_emit,
+                       &cap);
+    CHECK_EQ(ts.active_count, 1);
+    CHECK(touchmap_timeout_ms(&ts, 5000) == TOUCHMAP_TICK_MS);
+    bool saw_lift_and_recenter = false;
+    for (int i = 1; i <= 25; i++) {
+        int prev_active = ts.active_count;
+        touchmap_tick(&ts, 5000 + (int64_t)i * 8, capture_emit, &cap);
+        if (prev_active == 0 && ts.active_count == 1)
+            saw_lift_and_recenter = true;
+    }
+    CHECK(saw_lift_and_recenter);
+
+    axes[FUSION_AXIS_RX] = 0;
+    touchmap_mcu_frame(&ts, 0, test_mcu_keymap, 6, 7, axes, 5300, capture_emit,
+                       &cap);
+    CHECK_EQ(ts.active_count, 0);
+}
+
+static void test_touchmap_control_socket(void)
+{
+    struct input_ctx ctx;
+    struct touchmap_state ts;
+    struct control *control;
+    char reply[512];
+    int client;
+    int axes[8] = {0};
+
+    memset(&ctx, 0, sizeof(ctx));
+    deadzones_default(&ctx.dz);
+    input_reload_calibration(&ctx);
+    touchmap_init(&ts);
+    ctx.touchmap = &ts;
+
+    control = control_create(&ctx);
+    CHECK(control != NULL);
+    if (!control)
+        return;
+
+    client = connect_client();
+    CHECK(client >= 0);
+    if (client < 0) {
+        control_destroy(control);
+        return;
+    }
+
+    client_command(control, client, "TMAP STATUS\n", reply, sizeof(reply));
+    CHECK(strcmp(reply, "OK TMAP 0 DEV 0 BTNS 0 STICKS 0\n") == 0);
+
+    client_command(control, client, "TMAP CLEAR\n", reply, sizeof(reply));
+    CHECK(strcmp(reply, "OK\n") == 0);
+
+    client_command(control, client,
+                   "TMAP ADD 1 HOLD 2500 7500 0 0 800 100 0 128 304,310\n",
+                   reply, sizeof(reply));
+    CHECK(strcmp(reply, "OK\n") == 0);
+
+    client_command(control, client,
+                   "TMAP STICK 0 PAD 2000 7000 1200 10 50 0\n", reply,
+                   sizeof(reply));
+    CHECK(strcmp(reply, "OK\n") == 0);
+
+    client_command(control, client, "TMAP COMMIT\n", reply, sizeof(reply));
+    CHECK(strcmp(reply, "OK\n") == 0);
+    CHECK(touchmap_active(&ts));
+
+    client_command(control, client, "TMAP STATUS\n", reply, sizeof(reply));
+    CHECK(strcmp(reply, "OK TMAP 1 DEV 0 BTNS 1 STICKS 1\n") == 0);
+
+    /* Capture mode streams CAPTURE KEY / CAPTURE STICK packets. */
+    client_command(control, client, "TMAP CAPTURE ON\n", reply, sizeof(reply));
+    CHECK(strcmp(reply, "OK\n") == 0);
+    CHECK(control_capturing(control));
+
+    touchmap_mcu_frame(&ts, 1u << 14, test_mcu_keymap, 6, 7, axes, 6000, NULL,
+                       NULL);
+    touchmap_capture_poll(&ts, (touchmap_capture_key_fn)control_send_capture_key,
+                          (touchmap_capture_stick_fn)control_send_capture_stick,
+                          control);
+    {
+        char capbuf[256] = "";
+        ssize_t n = recv(client, capbuf, sizeof(capbuf) - 1, MSG_DONTWAIT);
+        CHECK(n > 0);
+        if (n > 0) {
+            capbuf[n] = '\0';
+            CHECK(strstr(capbuf, "CAPTURE KEY 304 1 A") != NULL);
+        }
+    }
+
+    client_command(control, client, "TMAP CAPTURE OFF\n", reply, sizeof(reply));
+    CHECK(strcmp(reply, "OK\n") == 0);
+    CHECK(!control_capturing(control));
+
+    client_command(control, client, "TMAP OFF\n", reply, sizeof(reply));
+    CHECK(strcmp(reply, "OK\n") == 0);
+    CHECK(!touchmap_active(&ts));
+
+    close(client);
+    control_destroy(control);
+}
+
 int main(void)
 {
     make_dir();
@@ -3111,6 +3500,11 @@ int main(void)
     test_screen_state();
     test_syskey_remap();
     test_fusion_rumble();
+    test_uinput_touchmap_device();
+    test_touchmap_mn_and_combos();
+    test_touchmap_turbo_swipe_trigger_dpad();
+    test_touchmap_sticks();
+    test_touchmap_control_socket();
 
     {
         char cmd[PATH_MAX + 32];
