@@ -8,6 +8,7 @@
 #include "control.h"
 #include "fusion.h"
 #include "plat.h"
+#include "touchmap.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -33,7 +34,8 @@ struct control {
     int listen_fd;
     struct client clients[CONTROL_MAX_CLIENTS];
     int client_count;
-    int grab_client; /* client index owning GRAB ON, -1 = none */
+    int grab_client;    /* client index owning GRAB ON, -1 = none */
+    int capture_client; /* client index owning TMAP CAPTURE ON, -1 = none */
 };
 
 #define SOCKET_PATH "/dev/socket/ashfall_input"
@@ -108,6 +110,7 @@ struct control *control_create(struct input_ctx *ctx)
         return NULL;
     control->ctx = ctx;
     control->grab_client = -1;
+    control->capture_client = -1;
     control->listen_fd = socket_from_env();
     if (control->listen_fd == -2) {
         control->listen_fd = socket_create_fallback();
@@ -190,6 +193,12 @@ static void drop_client(struct control *control, int index)
     } else if (control->grab_client > index) {
         control->grab_client--;
     }
+    if (control->capture_client == index) {
+        control->capture_client = -1;
+        ah_logf(AH_LOG_INFO, "control: capture client disconnected; released");
+    } else if (control->capture_client > index) {
+        control->capture_client--;
+    }
     close(control->clients[index].fd);
     for (int i = index; i + 1 < control->client_count; i++)
         control->clients[i] = control->clients[i + 1];
@@ -199,6 +208,43 @@ static void drop_client(struct control *control, int index)
 bool control_grabbed(const struct control *control)
 {
     return control && control->grab_client >= 0;
+}
+
+bool control_capturing(const struct control *control)
+{
+    return control && control->capture_client >= 0;
+}
+
+void control_send_capture_key(struct control *control, uint16_t code, int value,
+                              const char *name)
+{
+    char line[96];
+
+    if (!control || control->capture_client < 0 ||
+        control->capture_client >= control->client_count)
+        return;
+    snprintf(line, sizeof(line), "CAPTURE KEY %u %d %s\n", code, value ? 1 : 0,
+             name ? name : "KEY");
+    if (send(control->clients[control->capture_client].fd, line, strlen(line),
+             MSG_NOSIGNAL) < 0) {
+        if (errno != EAGAIN && errno != EWOULDBLOCK)
+            drop_client(control, control->capture_client);
+    }
+}
+
+void control_send_capture_stick(struct control *control, int stick_id)
+{
+    char line[64];
+
+    if (!control || control->capture_client < 0 ||
+        control->capture_client >= control->client_count)
+        return;
+    snprintf(line, sizeof(line), "CAPTURE STICK %d\n", stick_id);
+    if (send(control->clients[control->capture_client].fd, line, strlen(line),
+             MSG_NOSIGNAL) < 0) {
+        if (errno != EAGAIN && errno != EWOULDBLOCK)
+            drop_client(control, control->capture_client);
+    }
 }
 
 static int client_index(const struct control *control, int fd)
@@ -327,6 +373,142 @@ static void handle_fusion(struct control *control, int fd, char **tokens,
     }
 }
 
+static bool parse_int_token(const char *s, int *out)
+{
+    char *end = NULL;
+    long v;
+
+    if (!s || !s[0])
+        return false;
+    v = strtol(s, &end, 10);
+    if (end == s || (end && *end))
+        return false;
+    *out = (int)v;
+    return true;
+}
+
+static void handle_tmap(struct control *control, int fd, char **tokens,
+                        int count)
+{
+    struct touchmap_state *ts = control->ctx->touchmap;
+    char err[160] = "";
+    char text[220];
+
+    if (!ts) {
+        reply(fd, "ERR touchmap unavailable\n");
+        return;
+    }
+    if (count == 2 && !strcmp(tokens[1], "STATUS")) {
+        touchmap_status_format(ts, control->ctx->touchmap_dev_open, text,
+                               sizeof(text));
+        reply(fd, text);
+    } else if (count == 2 && !strcmp(tokens[1], "CLEAR")) {
+        touchmap_stage_clear(ts);
+        reply(fd, "OK\n");
+    } else if (count == 2 && !strcmp(tokens[1], "COMMIT")) {
+        if (control->ctx->on_touchmap_changed)
+            control->ctx->on_touchmap_changed(control->ctx, true);
+        else
+            touchmap_commit(ts, NULL, NULL);
+        reply(fd, "OK\n");
+    } else if (count == 2 && !strcmp(tokens[1], "OFF")) {
+        if (control->ctx->on_touchmap_changed)
+            control->ctx->on_touchmap_changed(control->ctx, false);
+        else
+            touchmap_off(ts, NULL, NULL);
+        reply(fd, "OK\n");
+    } else if (count == 3 && !strcmp(tokens[1], "CAPTURE") &&
+               (!strcmp(tokens[2], "ON") || !strcmp(tokens[2], "OFF"))) {
+        int index = client_index(control, fd);
+
+        if (index < 0) {
+            reply(fd, "ERR no client\n");
+        } else if (!strcmp(tokens[2], "ON")) {
+            if (control->capture_client >= 0 &&
+                control->capture_client != index) {
+                reply(fd, "ERR busy\n");
+            } else {
+                control->capture_client = index;
+                touchmap_capture_reset(ts);
+                ah_logf(AH_LOG_INFO, "control: TMAP CAPTURE ON");
+                reply(fd, "OK\n");
+            }
+        } else {
+            if (control->capture_client == index) {
+                control->capture_client = -1;
+                ah_logf(AH_LOG_INFO, "control: TMAP CAPTURE OFF");
+            }
+            reply(fd, "OK\n");
+        }
+    } else if (count == 13 && !strcmp(tokens[1], "ADD")) {
+        struct touchmap_binding b;
+        int pass = 0;
+        char *ksave = NULL;
+        char *ktok;
+
+        memset(&b, 0, sizeof(b));
+        if (!parse_int_token(tokens[2], &b.widget_id) ||
+            !touchmap_parse_btn_mode(tokens[3], &b.mode) ||
+            !parse_int_token(tokens[4], &b.x) ||
+            !parse_int_token(tokens[5], &b.y) ||
+            !parse_int_token(tokens[6], &b.x2) ||
+            !parse_int_token(tokens[7], &b.y2) ||
+            !parse_int_token(tokens[8], &b.radius) ||
+            !parse_int_token(tokens[9], &b.param_ms) ||
+            !parse_int_token(tokens[10], &pass) ||
+            !parse_int_token(tokens[11], &b.trigger_thresh)) {
+            reply(fd, "ERR bad TMAP ADD arguments\n");
+            return;
+        }
+        b.passthrough = pass != 0;
+        for (ktok = strtok_r(tokens[12], ",", &ksave); ktok;
+             ktok = strtok_r(NULL, ",", &ksave)) {
+            int code = 0;
+
+            if (b.key_count >= TOUCHMAP_MAX_COMBO) {
+                reply(fd, "ERR too many combo keys\n");
+                return;
+            }
+            if (!parse_int_token(ktok, &code) || code <= 0 || code > 0xffff) {
+                reply(fd, "ERR bad key code\n");
+                return;
+            }
+            b.keys[b.key_count++] = (uint16_t)code;
+        }
+        if (!touchmap_stage_add(ts, &b, err, sizeof(err))) {
+            snprintf(text, sizeof(text), "ERR %s\n", err);
+            reply(fd, text);
+            return;
+        }
+        reply(fd, "OK\n");
+    } else if (count == 10 && !strcmp(tokens[1], "STICK")) {
+        struct touchmap_stick s;
+        int pass = 0;
+
+        memset(&s, 0, sizeof(s));
+        if (!parse_int_token(tokens[2], &s.stick_id) ||
+            !touchmap_parse_stick_mode(tokens[3], &s.mode) ||
+            !parse_int_token(tokens[4], &s.cx) ||
+            !parse_int_token(tokens[5], &s.cy) ||
+            !parse_int_token(tokens[6], &s.radius) ||
+            !parse_int_token(tokens[7], &s.deadzone_pct) ||
+            !parse_int_token(tokens[8], &s.sensitivity) ||
+            !parse_int_token(tokens[9], &pass)) {
+            reply(fd, "ERR bad TMAP STICK arguments\n");
+            return;
+        }
+        s.passthrough = pass != 0;
+        if (!touchmap_stage_stick(ts, &s, err, sizeof(err))) {
+            snprintf(text, sizeof(text), "ERR %s\n", err);
+            reply(fd, text);
+            return;
+        }
+        reply(fd, "OK\n");
+    } else {
+        reply(fd, "ERR unknown tmap command\n");
+    }
+}
+
 static void handle_command(struct control *control, int fd, char *line)
 {
     char *tokens[CONTROL_PARSE_MAX];
@@ -385,6 +567,8 @@ static void handle_command(struct control *control, int fd, char *line)
         }
     } else if (!strcmp(tokens[0], "FUSION")) {
         handle_fusion(control, fd, tokens, count);
+    } else if (!strcmp(tokens[0], "TMAP")) {
+        handle_tmap(control, fd, tokens, count);
     } else {
         reply(fd, "ERR unknown command\n");
     }

@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright (C) 2026 The AshFall Project
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+<resources>
+    <!-- Overlay feature strings (Feature #5).  All strings for OverlayActivity,
+         OverlayService, MonitorGraphView, RamCleaner and ButtonMapperOverlay
+         live here to avoid merge conflicts with res/values/strings.xml. -->
+
+    <!-- Handheld entry & page title -->
+    <string name="overlay_title">Overlay</string>
+    <string name="overlay_home_on">On · %1$s edge</string>
+    <string name="overlay_home_on_mapped">On · %1$s edge · %2$d mapped apps</string>
+    <string name="overlay_home_off">Off</string>
+
+    <!-- Main switch & permission -->
+    <string name="overlay_switch_title">Side overlay</string>
+    <string name="overlay_switch_summary_on">Pull tab on %1$s edge · 500 ms telemetry</string>
+    <string name="overlay_switch_summary_off">Show in-game performance, RAM cleaner and button mapper drawer</string>
+    <string name="overlay_permission_title">Allow display over other apps</string>
+    <string name="overlay_permission_body">AshFall Parts needs overlay permission to draw the side pull-tab, telemetry drawer and button mapper editor over games.</string>
+    <string name="overlay_permission_grant">Open settings</string>
+    <string name="overlay_start_failed">Could not start the side overlay service.</string>
+
+    <!-- Handle & drawer layout settings -->
+    <string name="overlay_handle_category">Handle &amp; drawer</string>
+    <string name="overlay_edge_title">Screen edge</string>
+    <string name="overlay_edge_left">Left</string>
+    <string name="overlay_edge_right">Right</string>
+    <string name="overlay_handle_y_title">Vertical offset</string>
+    <string name="overlay_handle_y_summary">Position along the screen edge</string>
+    <string name="overlay_handle_size_title">Handle length</string>
+    <string name="overlay_handle_size_format">%d dp</string>
+    <string name="overlay_handle_opacity_title">Handle opacity</string>
+
+    <!-- External toggle / shortcut -->
+    <string name="overlay_shortcut_category">Quick toggle</string>
+    <string name="overlay_shortcut_title">Hardware button toggle</string>
+    <string name="overlay_shortcut_summary">Compatible with external toggle intent %1$s (e.g. remapped Home/Back button).</string>
+    <string name="overlay_toggle_now_title">Toggle drawer now</string>
+    <string name="overlay_toggle_now_summary">Open or close the side drawer immediately</string>
+    <string name="overlay_toggle_need_enable">Enable Side overlay first</string>
+
+    <!-- Telemetry defaults -->
+    <string name="overlay_telemetry_category">Telemetry graph defaults</string>
+    <string name="overlay_filter_usage_title">Usage %</string>
+    <string name="overlay_filter_usage_summary">Show CPU and GPU load percentages</string>
+    <string name="overlay_filter_temp_title">SoC temperature</string>
+    <string name="overlay_filter_temp_summary">Show hottest CPU/GPU temperature in °C</string>
+    <string name="overlay_filter_fan_title">Fan speed</string>
+    <string name="overlay_filter_fan_summary">Show fan duty % and RPM</string>
+    <string name="overlay_filter_clocks_title">Clocks (MHz)</string>
+    <string name="overlay_filter_clocks_summary">Show Silver, Gold, Prime CPU and GPU clocks</string>
+
+    <!-- Virtual button global opacity -->
+    <string name="overlay_mapper_category">Screen button mapper</string>
+    <string name="overlay_btn_opacity_title">Virtual button opacity</string>
+    <string name="overlay_btn_opacity_summary_hidden">0% — virtual buttons are hidden outside the editor</string>
+    <string name="overlay_btn_opacity_summary_visible">%1$d%% — visible over mapped apps outside the editor</string>
+
+    <!-- Saved per-app profiles -->
+    <string name="overlay_profiles_category">Saved app button maps</string>
+    <string name="overlay_profiles_none">No per-app button maps saved yet.</string>
+    <string name="overlay_profile_summary">%1$d buttons · %2$d sticks</string>
+    <string name="overlay_profile_delete_title">Delete button map for %1$s?</string>
+    <string name="overlay_profile_delete_body">Removes all virtual buttons and stick mappings saved for %1$s.</string>
+    <string name="overlay_profile_deleted">Removed map for %1$s</string>
+    <string name="overlay_profiles_reset_title">Reset all button maps</string>
+    <string name="overlay_profiles_reset_summary">Delete saved button maps for every app</string>
+    <string name="overlay_profiles_reset_confirm_title">Reset all button maps?</string>
+    <string name="overlay_profiles_reset_confirm_body">Every per-app button and stick mapping will be deleted.</string>
+    <string name="overlay_profiles_reset_done">All button maps cleared</string>
+
+    <!-- Foreground service notification -->
+    <string name="overlay_notif_title">AshFall Side Overlay</string>
+    <string name="overlay_notif_text">Live telemetry &amp; screen button mapper active</string>
+    <string name="overlay_notif_toggle">Toggle drawer</string>
+    <string name="overlay_notif_stop">Stop</string>
+
+    <!-- Side Drawer UI -->
+    <string name="overlay_drawer_app_unknown">System</string>
+    <string name="overlay_drawer_map_active">Map active · %1$d</string>
+    <string name="overlay_drawer_map_paused">Map paused · %1$d</string>
+    <string name="overlay_drawer_map_none">No button map</string>
+    <string name="overlay_drawer_power_title">Power preset</string>
+    <string name="overlay_drawer_telemetry_title">Live telemetry</string>
+    <string name="overlay_drawer_chip_usage">Usage %</string>
+    <string name="overlay_drawer_chip_temp">Temp</string>
+    <string name="overlay_drawer_chip_fan">Fan</string>
+    <string name="overlay_drawer_chip_clocks">Clocks</string>
+    <string name="overlay_drawer_cpu_fmt">CPU %1$s%%</string>
+    <string name="overlay_drawer_gpu_fmt">GPU %1$s%%</string>
+    <string name="overlay_drawer_temp_fmt">%1$s °C</string>
+    <string name="overlay_drawer_fan_fmt">Fan %1$s%% · %2$s</string>
+    <string name="overlay_drawer_clocks_fmt">S %1$s · G %2$s · P %3$s · GPU %4$s MHz</string>
+    <string name="overlay_drawer_rpm_fmt">%1$d rpm</string>
+    <string name="overlay_drawer_dash">—</string>
+    <string name="overlay_drawer_no_data">Waiting for hardware telemetry…</string>
+    <string name="overlay_drawer_ram_title">Memory</string>
+    <string name="overlay_drawer_ram_fmt">%1$s / %2$s used · %3$s free</string>
+    <string name="overlay_drawer_ram_free_btn">Free RAM</string>
+    <string name="overlay_drawer_ram_freed">Freed %1$d MB</string>
+    <string name="overlay_drawer_ram_clean">Already clean</string>
+    <string name="overlay_drawer_mapper_title">Button mapper</string>
+    <string name="overlay_drawer_mapper_enable">Enable map for this app</string>
+    <string name="overlay_drawer_mapper_opacity">Button opacity: %1$d%%</string>
+    <string name="overlay_drawer_mapper_edit">Edit button map</string>
+
+    <!-- Button Mapper Editor UI -->
+    <string name="mapper_add_button">+ Button</string>
+    <string name="mapper_add_stick">+ Stick / Aim</string>
+    <string name="mapper_clear">Clear</string>
+    <string name="mapper_save_exit">Save &amp; Exit</string>
+    <string name="mapper_clear_confirm_title">Clear %1$s button map?</string>
+    <string name="mapper_clear_confirm_body">Removes all virtual widgets on screen for this app.</string>
+    <string name="mapper_empty_hint">Tap + Button or + Stick / Aim, then drag widgets over game controls.</string>
+    <string name="mapper_unassigned">Tap to bind</string>
+    <string name="mapper_listen_prompt">Press physical button / move stick to bind</string>
+    <string name="mapper_listen_active">Listening… press physical button or stick (tap to cancel)</string>
+    <string name="mapper_combo_mode">Combo chord</string>
+    <string name="mapper_combo_hint">Hold modifier(s) + press key</string>
+    <string name="mapper_mode_label">Mode</string>
+    <string name="mapper_mode_hold">Tap / Hold</string>
+    <string name="mapper_mode_turbo">Turbo</string>
+    <string name="mapper_mode_swipe">Swipe</string>
+    <string name="mapper_mode_stick_pad">Virtual Stick</string>
+    <string name="mapper_mode_stick_cam">Camera Swipe</string>
+    <string name="mapper_size_label">Size: %1$d</string>
+    <string name="mapper_rate_label">Turbo rate: %1$d ms</string>
+    <string name="mapper_swipe_ms_label">Swipe time: %1$d ms</string>
+    <string name="mapper_deadzone_label">Deadzone: %1$d%%</string>
+    <string name="mapper_sensitivity_label">Sensitivity: %1$d%%</string>
+    <string name="mapper_thresh_label">Trigger threshold: %1$d</string>
+    <string name="mapper_passthrough">Pass-through physical input</string>
+    <string name="mapper_duplicate">Duplicate</string>
+    <string name="mapper_delete">Delete</string>
+    <string name="mapper_swipe_end">End</string>
+    <string name="mapper_stick_left">L-Stick</string>
+    <string name="mapper_stick_right">R-Stick</string>
+    <string name="mapper_stick_unassigned">Move L/R Stick</string>
+    <string name="mapper_saved_toast">Saved button map for %1$s</string>
+</resources>

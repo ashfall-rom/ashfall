@@ -10,10 +10,12 @@
  *   ashfall.ui.fan_live      non-zero token = Fan page / fan editor / Fan QS
  *                            dialog visible (0/empty = none)
  *   ashfall.ui.power_live=1  Power page visible (issue #156 item 2)
+ *   ashfall.ui.overlay_live  non-zero token = Side Overlay service live
+ *                            (0/empty = off)
  *
- * Either property keeps the fast tick; both empty returns to the background
- * interval.  This header is shared with the host tests so the selection can be
- * asserted without a device.
+ * Any of these properties keeps the fast tick; all empty returns to the
+ * background interval.  This header is shared with the host tests so the
+ * selection can be asserted without a device.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -85,6 +87,17 @@ static inline bool hwd_ui_heartbeat_fresh(const struct hwd_ui_heartbeat *beat,
            now_ms - beat->seen_ms <= HWD_UI_HEARTBEAT_TIMEOUT_MS;
 }
 
+/* Sample a heartbeat where "0" or empty explicitly releases the lease. */
+static inline bool hwd_ui_heartbeat_sample(struct hwd_ui_heartbeat *beat,
+                                           const char *token, int64_t now_ms)
+{
+    if (!token || !token[0] || !strcmp(token, "0")) {
+        hwd_ui_heartbeat_seed(beat, "");
+        return false;
+    }
+    return hwd_ui_heartbeat_update(beat, token, now_ms);
+}
+
 /*
  * Re-arm gate for the fan preview curve (issue #184).  The preview property is
  * a curve string (FAN_CURVE_MAX_LEN = 92), so it needs its own full-size
@@ -122,9 +135,11 @@ static inline void hwd_value_watch_seed(struct hwd_value_watch *watch,
 }
 
 /* Status (and telemetry) period for the current UI liveness. */
-static inline int hwd_status_interval_ms(bool fan_live, bool power_live)
+static inline int hwd_status_interval_ms(bool fan_live, bool power_live,
+                                         bool overlay_live)
 {
-    return (fan_live || power_live) ? STATUS_LIVE_MS : STATUS_INTERVAL_MS;
+    return (fan_live || power_live || overlay_live) ? STATUS_LIVE_MS
+                                                    : STATUS_INTERVAL_MS;
 }
 
 #endif /* ASHFALL_HWD_H */

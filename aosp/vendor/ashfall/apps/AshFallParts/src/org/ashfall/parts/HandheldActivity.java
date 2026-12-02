@@ -31,6 +31,8 @@ import org.ashfall.parts.hw.Fan;
 import org.ashfall.parts.hw.Led;
 import org.ashfall.parts.hw.Preset;
 import org.ashfall.parts.hw.PresetStore;
+import org.ashfall.parts.overlay.OverlayConfig;
+import org.ashfall.parts.overlay.TouchMapStore;
 import org.ashfall.parts.ui.Ui;
 
 /** The injected Settings homepage entry: one row per page. */
@@ -53,6 +55,7 @@ public class HandheldActivity extends PartsActivity {
         private Preference mControllerRow;
         private Preference mPowerRow;
         private Preference mMemoryRow;
+        private Preference mOverlayRow;
         private ControllerSummary mControllerSummary;
         private PowerSummary mPowerSummary;
         private MemorySummary mMemorySummary;
@@ -127,6 +130,16 @@ public class HandheldActivity extends PartsActivity {
             mMemorySummary = new MemorySummary(requireContext());
             category.addPreference(mMemoryRow);
 
+            mOverlayRow = new Preference(requireContext());
+            mOverlayRow.setKey("home_overlay");
+            mOverlayRow.setTitle(R.string.overlay_title);
+            mOverlayRow.setIcon(R.drawable.ic_ashfall_overlay);
+            mOverlayRow.setOnPreferenceClickListener(preference -> {
+                startActivity(new Intent(requireContext(), OverlayActivity.class));
+                return true;
+            });
+            category.addPreference(mOverlayRow);
+
             final Preference note = new Preference(requireContext());
             note.setKey("home_note");
             note.setSelectable(false);
@@ -171,6 +184,19 @@ public class HandheldActivity extends PartsActivity {
             mControllerRow.setSummary(mControllerSummary.provideSummary(mControllerRow));
             mPowerRow.setSummary(mPowerSummary.provideSummary(mPowerRow));
             mMemoryRow.setSummary(mMemorySummary.provideSummary(mMemoryRow));
+
+            if (mOverlayRow != null) {
+                if (OverlayConfig.isEnabled()) {
+                    final String edge = getString(OverlayConfig.isLeftEdge()
+                            ? R.string.overlay_edge_left : R.string.overlay_edge_right);
+                    final int mapped = TouchMapStore.get(requireContext()).count();
+                    mOverlayRow.setSummary(mapped > 0
+                            ? getString(R.string.overlay_home_on_mapped, edge, mapped)
+                            : getString(R.string.overlay_home_on, edge));
+                } else {
+                    mOverlayRow.setSummary(R.string.overlay_home_off);
+                }
+            }
         }
     }
 }
