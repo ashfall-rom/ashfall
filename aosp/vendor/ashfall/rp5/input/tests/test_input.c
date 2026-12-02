@@ -13,6 +13,7 @@
 #include "pointer.h"
 #include "session.h"
 #include "shadow.h"
+#include "syskey.h"
 #include "uinput_dev.h"
 
 #include <errno.h>
@@ -2930,6 +2931,128 @@ static void test_screen_state(void)
     unsetenv("debug.tracing.screen_state");
 }
 
+struct syskey_capture_event {
+    enum syskey_kind kind;
+    uint16_t code;
+    bool down;
+};
+
+struct syskey_capture {
+    struct syskey_capture_event ev[16];
+    int count;
+};
+
+static void syskey_cap_emit(void *ctx, const struct syskey_action *act, bool down)
+{
+    struct syskey_capture *cap = ctx;
+
+    if (cap->count >= 16)
+        return;
+    cap->ev[cap->count].kind = act->kind;
+    cap->ev[cap->count].code = act->code;
+    cap->ev[cap->count].down = down;
+    cap->count++;
+}
+
+static void test_syskey_remap(void)
+{
+    struct syskey_state st;
+    struct syskey_capture cap;
+    struct syskey_action act;
+
+    CHECK(syskey_parse_action("HOME", &act) && act.kind == SYSKEY_SYS &&
+          act.code == KEY_HOMEPAGE);
+    CHECK(syskey_parse_action("OVERLAY_TOGGLE", &act) &&
+          act.kind == SYSKEY_OVERLAY);
+    CHECK(syskey_parse_action("PAD_MODE", &act) && act.kind == SYSKEY_PAD &&
+          act.code == BTN_MODE);
+    CHECK(syskey_parse_action("KEY:115", &act) && act.kind == SYSKEY_SYS &&
+          act.code == KEY_VOLUMEUP);
+    CHECK(!syskey_parse_action("KEY:30", &act)); /* reject alpha Q..Z */
+    CHECK(syskey_parse_action("NONE", &act) && act.kind == SYSKEY_NONE);
+
+    unsetenv(PROP_SYSKEY_HOME);
+    unsetenv(PROP_SYSKEY_HOME_LONG);
+    unsetenv(PROP_SYSKEY_BACK);
+    unsetenv(PROP_SYSKEY_BACK_LONG);
+
+    syskey_defaults(&st);
+    syskey_read_props(&st, NULL, NULL);
+    memset(&cap, 0, sizeof(cap));
+
+    /* Immediate zero-latency when long-press is NONE. */
+    syskey_update(&st, true, false, 1000, syskey_cap_emit, &cap);
+    CHECK_EQ(cap.count, 1);
+    CHECK_EQ(cap.ev[0].code, KEY_HOMEPAGE);
+    CHECK(cap.ev[0].down);
+    CHECK_EQ(syskey_next_timeout_ms(&st, 1000), -1);
+    syskey_update(&st, false, false, 1020, syskey_cap_emit, &cap);
+    CHECK_EQ(cap.count, 2);
+    CHECK(!cap.ev[1].down);
+
+    /* Separate short & long press on Back -> RECENTS short, OVERLAY long. */
+    setenv(PROP_SYSKEY_BACK, "RECENTS", 1);
+    setenv(PROP_SYSKEY_BACK_LONG, "OVERLAY_TOGGLE", 1);
+    setenv(PROP_SYSKEY_HOME, "PAD_MODE", 1);
+    syskey_read_props(&st, syskey_cap_emit, &cap);
+    memset(&cap, 0, sizeof(cap));
+
+    /* Short tap on Back: waits until release (< 450 ms), then fires tap. */
+    syskey_update(&st, false, true, 2000, syskey_cap_emit, &cap);
+    CHECK_EQ(cap.count, 0);
+    CHECK(syskey_next_timeout_ms(&st, 2000) > 0);
+    syskey_update(&st, false, false, 2100, syskey_cap_emit, &cap);
+    CHECK_EQ(cap.count, 1);
+    CHECK_EQ(cap.ev[0].code, KEY_APPSELECT);
+    CHECK(cap.ev[0].down);
+    syskey_tick(&st, 2100 + SYSKEY_TAP_HOLD_MS, syskey_cap_emit, &cap);
+    CHECK_EQ(cap.count, 2);
+    CHECK(!cap.ev[1].down);
+
+    /* Long press on Back: >= 450 ms fires OVERLAY_TOGGLE. */
+    memset(&cap, 0, sizeof(cap));
+    syskey_update(&st, false, true, 3000, syskey_cap_emit, &cap);
+    CHECK_EQ(cap.count, 0);
+    syskey_tick(&st, 3000 + SYSKEY_LONG_PRESS_MS, syskey_cap_emit, &cap);
+    CHECK_EQ(cap.count, 1);
+    CHECK_EQ(cap.ev[0].kind, SYSKEY_OVERLAY);
+    CHECK(cap.ev[0].down);
+    syskey_update(&st, false, false, 3600, syskey_cap_emit, &cap);
+    CHECK_EQ(cap.count, 2);
+    CHECK(!cap.ev[1].down);
+
+    /* Gamepad target held state tracking for BTN_MODE on Home. */
+    syskey_update(&st, true, false, 4000, syskey_cap_emit, &cap);
+    CHECK(syskey_pad_held(&st, BTN_MODE));
+    syskey_release_all(&st, syskey_cap_emit, &cap);
+    CHECK(!syskey_pad_held(&st, BTN_MODE));
+
+    unsetenv(PROP_SYSKEY_HOME);
+    unsetenv(PROP_SYSKEY_HOME_LONG);
+    unsetenv(PROP_SYSKEY_BACK);
+    unsetenv(PROP_SYSKEY_BACK_LONG);
+}
+
+static void test_fusion_rumble(void)
+{
+    struct fusion_state fs;
+
+    unsetenv(PROP_PAD_RUMBLE);
+    fusion_defaults(&fs);
+    fusion_settings_read(&fs);
+    CHECK_EQ(fusion_pad_rumble_pct(&fs, "045e:028e:usb"), 60);
+
+    setenv(PROP_PAD_RUMBLE, "045e:028e:usb=85;054c:0ce6:bt=0", 1);
+    fusion_settings_read(&fs);
+    CHECK_EQ(fusion_pad_rumble_pct(&fs, "045e:028e:usb"), 85);
+    CHECK_EQ(fusion_pad_rumble_pct(&fs, "054c:0ce6:bt"), 0);
+    CHECK_EQ(fusion_pad_rumble_pct(&fs, "other:0001:usb"), 60);
+
+    CHECK(fusion_set_rumble(&fs, "045e:028e:usb", 120));
+    CHECK_EQ(fusion_pad_rumble_pct(&fs, "045e:028e:usb"), 100);
+    unsetenv(PROP_PAD_RUMBLE);
+}
+
 int main(void)
 {
     make_dir();
@@ -2986,6 +3109,8 @@ int main(void)
     test_fusion_node_mergeable();
     test_fusion_hotplug();
     test_screen_state();
+    test_syskey_remap();
+    test_fusion_rumble();
 
     {
         char cmd[PATH_MAX + 32];

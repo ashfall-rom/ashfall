@@ -17,6 +17,7 @@ cc_binary {
         "pointer.c",
         "session.c",
         "shadow.c",
+        "syskey.c",
         "uinput_dev.c",
     ],
     cflags: [

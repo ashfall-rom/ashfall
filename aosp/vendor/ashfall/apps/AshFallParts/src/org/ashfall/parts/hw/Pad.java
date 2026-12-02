@@ -33,6 +33,17 @@ public final class Pad {
     /** External-display gamepad pointer: 1 = on, anything else = off. */
     public static final String POINTER = "persist.ashfall.pad.pointer";
 
+    /** Action button remapping (bottom Home & Back, short & long press). */
+    public static final String BTN_HOME = "persist.ashfall.pad.btn_home";
+    public static final String BTN_HOME_LONG = "persist.ashfall.pad.btn_home_long";
+    public static final String BTN_BACK = "persist.ashfall.pad.btn_back";
+    public static final String BTN_BACK_LONG = "persist.ashfall.pad.btn_back_long";
+
+    /** Global device vibration/haptic strength 0..100%, step 5%, default 60%. */
+    public static final String VIBRATOR_STRENGTH = "persist.ashfall.vibrator.strength";
+    public static final int DEFAULT_VIBRATOR_STRENGTH = 60;
+    public static final int VIBRATOR_STEP = 5;
+
     public static final int MAX_INNER = 30;
     public static final int MAX_OUTER = 20;
     public static final int MAX_TRIGGER = 30;
@@ -71,6 +82,27 @@ public final class Pad {
 
     public static void setPointer(boolean on) {
         Props.setInt(POINTER, on ? 1 : 0);
+    }
+
+    public static String buttonAction(String prop, String defaultAction) {
+        final String value = Props.get(prop, "");
+        return value.isEmpty() ? defaultAction : value;
+    }
+
+    public static void setButtonAction(String prop, String action) {
+        Props.set(prop, action == null ? "NONE" : action.trim());
+    }
+
+    public static int vibratorStrength() {
+        return snap5(clamp(Props.getInt(VIBRATOR_STRENGTH, DEFAULT_VIBRATOR_STRENGTH), 0, 100));
+    }
+
+    public static void setVibratorStrength(int pct) {
+        Props.setInt(VIBRATOR_STRENGTH, snap5(clamp(pct, 0, 100)));
+    }
+
+    private static int snap5(int value) {
+        return Math.max(0, Math.min(100, Math.round(value / 5f) * 5));
     }
 
     private static int clamp(int value, int min, int max) {

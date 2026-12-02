@@ -17,11 +17,17 @@
 package org.ashfall.parts;
 
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
+import android.hardware.input.InputManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.text.InputType;
+import android.view.InputDevice;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -32,6 +38,8 @@ import androidx.preference.Preference;
 import androidx.preference.PreferenceCategory;
 import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceScreen;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 import org.ashfall.parts.hw.Pad;
 import org.ashfall.parts.ipc.CalClient;
@@ -42,7 +50,10 @@ import org.ashfall.parts.ui.SliderPreference;
 import org.ashfall.parts.ui.Ui;
 
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /**
  * Controller page: fusion, tester, calibration wizard and deadzones.
@@ -75,11 +86,18 @@ public class ControllerActivity extends PartsActivity {
         private MainSwitchPreference mFusionSwitch;
         private PreferenceCategory mFusionPads;
         private Preference mFusionState;
+        private PreferenceCategory mVibrationCategory;
+        private Preference mActionHomeShort;
+        private Preference mActionHomeLong;
+        private Preference mActionBackShort;
+        private Preference mActionBackLong;
         private final Handler mHandler = new Handler(Looper.getMainLooper());
         private volatile boolean mResumed;
         private volatile boolean mFusionFetching;
         /** The rendered pad list, so a tick never rebuilds an unchanged list. */
         private String mPadSignature = "";
+        /** Rendered connected external pad rumble list. */
+        private String mRumbleSignature = "";
 
         private final Runnable mFusionTick = new Runnable() {
             @Override
@@ -180,6 +198,9 @@ public class ControllerActivity extends PartsActivity {
                     Pad.trigger()));
             deadzones.addPreference(trigger);
 
+            buildActionButtonsCategory(screen);
+            buildVibrationCategory(screen);
+
             final Preference footer = new Preference(requireContext());
             footer.setKey("controller_footer");
             footer.setSelectable(false);
@@ -231,6 +252,27 @@ public class ControllerActivity extends PartsActivity {
             fusion.addPreference(fusionFooter);
 
             showPads(null);
+            showPadRumbleSliders(null);
+        }
+
+        @Override
+        public void onViewCreated(View view, Bundle savedInstanceState) {
+            super.onViewCreated(view, savedInstanceState);
+            final RecyclerView list = getListView();
+            if (list == null) {
+                return;
+            }
+            final RecyclerView.LayoutManager manager = list.getLayoutManager();
+            if (manager instanceof LinearLayoutManager) {
+                final LinearLayoutManager linear = (LinearLayoutManager) manager;
+                list.setLayoutManager(new LinearLayoutManager(list.getContext(),
+                        linear.getOrientation(), linear.getReverseLayout()) {
+                    @Override
+                    protected int getExtraLayoutSpace(RecyclerView.State state) {
+                        return Math.max(super.getExtraLayoutSpace(state), getHeight());
+                    }
+                });
+            }
         }
 
         @Override
@@ -274,6 +316,7 @@ public class ControllerActivity extends PartsActivity {
                     mFusionSwitch.setChecked(FusionClient.isOn());
                     mFusionState.setSummary(FusionClient.stateText(requireContext(), status));
                     showPads(status);
+                    showPadRumbleSliders(status);
                 });
             }, "ashfall-fusion-status").start();
         }
@@ -501,6 +544,357 @@ public class ControllerActivity extends PartsActivity {
                     refreshCalibration();
                 });
             }, "ashfall-cal-reset").start();
+        }
+
+        // ---- Action button remapping --------------------------------------
+
+        private static final String MCU_INTERNAL_KEY = "2020:3001:mcu";
+
+        private static final String[] ACTION_VALUES = {
+                "NONE", "HOME", "BACK", "RECENTS", "MENU", "SCREENSHOT",
+                "OVERLAY_TOGGLE", "PLAY_PAUSE", "VOL_UP", "VOL_DOWN", "MUTE",
+                "SEARCH", "ASSIST", "PAD_MODE", "PAD_START", "PAD_SELECT",
+                "PAD_L3", "PAD_R3",
+        };
+
+        private static final int[] ACTION_LABELS = {
+                R.string.action_none,
+                R.string.action_home,
+                R.string.action_back,
+                R.string.action_recents,
+                R.string.action_menu,
+                R.string.action_screenshot,
+                R.string.action_overlay_toggle,
+                R.string.action_play_pause,
+                R.string.action_vol_up,
+                R.string.action_vol_down,
+                R.string.action_mute,
+                R.string.action_search,
+                R.string.action_assist,
+                R.string.action_pad_mode,
+                R.string.action_pad_start,
+                R.string.action_pad_select,
+                R.string.action_pad_l3,
+                R.string.action_pad_r3,
+        };
+
+        private void buildActionButtonsCategory(PreferenceScreen screen) {
+            final PreferenceCategory actions = new PreferenceCategory(requireContext());
+            actions.setTitle(R.string.controller_actions_category);
+            screen.addPreference(actions);
+
+            mActionHomeShort = newActionRow(actions, "btn_home_short",
+                    R.string.controller_btn_home_short, Pad.BTN_HOME, "HOME");
+            mActionHomeLong = newActionRow(actions, "btn_home_long",
+                    R.string.controller_btn_home_long, Pad.BTN_HOME_LONG, "NONE");
+            mActionBackShort = newActionRow(actions, "btn_back_short",
+                    R.string.controller_btn_back_short, Pad.BTN_BACK, "BACK");
+            mActionBackLong = newActionRow(actions, "btn_back_long",
+                    R.string.controller_btn_back_long, Pad.BTN_BACK_LONG, "NONE");
+            refreshActionSummaries();
+        }
+
+        private Preference newActionRow(PreferenceCategory parent, String key, int titleRes,
+                String prop, String defaultVal) {
+            final Preference row = new Preference(requireContext());
+            row.setKey(key);
+            row.setTitle(titleRes);
+            row.setIconSpaceReserved(false);
+            row.setOnPreferenceClickListener(p -> {
+                showActionDialog(titleRes, prop, defaultVal);
+                return true;
+            });
+            parent.addPreference(row);
+            return row;
+        }
+
+        private void refreshActionSummaries() {
+            if (mActionHomeShort != null) {
+                mActionHomeShort.setSummary(actionLabel(Pad.buttonAction(Pad.BTN_HOME, "HOME")));
+            }
+            if (mActionHomeLong != null) {
+                mActionHomeLong.setSummary(actionLabel(Pad.buttonAction(Pad.BTN_HOME_LONG, "NONE")));
+            }
+            if (mActionBackShort != null) {
+                mActionBackShort.setSummary(actionLabel(Pad.buttonAction(Pad.BTN_BACK, "BACK")));
+            }
+            if (mActionBackLong != null) {
+                mActionBackLong.setSummary(actionLabel(Pad.buttonAction(Pad.BTN_BACK_LONG, "NONE")));
+            }
+        }
+
+        private CharSequence actionLabel(String action) {
+            for (int i = 0; i < ACTION_VALUES.length; i++) {
+                if (ACTION_VALUES[i].equalsIgnoreCase(action)) {
+                    return getString(ACTION_LABELS[i]);
+                }
+            }
+            return getString(R.string.action_custom_label, action);
+        }
+
+        private void showActionDialog(int titleRes, String prop, String defaultVal) {
+            final String current = Pad.buttonAction(prop, defaultVal);
+            final CharSequence[] labels = new CharSequence[ACTION_LABELS.length + 1];
+            int checked = labels.length - 1;
+            for (int i = 0; i < ACTION_LABELS.length; i++) {
+                labels[i] = getString(ACTION_LABELS[i]);
+                if (ACTION_VALUES[i].equalsIgnoreCase(current)) {
+                    checked = i;
+                }
+            }
+            labels[labels.length - 1] = getString(R.string.action_custom);
+
+            new AlertDialog.Builder(requireContext())
+                    .setTitle(titleRes)
+                    .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                        dialog.dismiss();
+                        if (which == labels.length - 1) {
+                            showCustomActionDialog(prop, current);
+                        } else {
+                            Pad.setButtonAction(prop, ACTION_VALUES[which]);
+                            refreshActionSummaries();
+                        }
+                    })
+                    .setNegativeButton(R.string.cancel, null)
+                    .show();
+        }
+
+        private void showCustomActionDialog(String prop, String current) {
+            final EditText input = new EditText(requireContext());
+            input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+            input.setHint(R.string.action_custom_hint);
+            input.setText(current);
+            input.setSelection(input.getText().length());
+
+            final FrameLayout container = new FrameLayout(requireContext());
+            final int padding = Ui.dp(requireContext(), 20);
+            container.setPadding(padding, Ui.dp(requireContext(), 8), padding, 0);
+            container.addView(input, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            final AlertDialog dialog = new AlertDialog.Builder(requireContext())
+                    .setTitle(R.string.action_custom_title)
+                    .setMessage(R.string.action_custom_body)
+                    .setView(container)
+                    .setNegativeButton(R.string.cancel, null)
+                    .setPositiveButton(R.string.save, null)
+                    .create();
+            dialog.setOnShowListener(shown -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                    .setOnClickListener(view -> {
+                        final String text = input.getText().toString().trim()
+                                .toUpperCase(Locale.US);
+                        if (!isValidCustomBind(text)) {
+                            Toast.makeText(requireContext(), R.string.action_custom_invalid,
+                                    Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        dialog.dismiss();
+                        Pad.setButtonAction(prop, text);
+                        refreshActionSummaries();
+                    }));
+            dialog.show();
+        }
+
+        private static boolean isValidCustomBind(String text) {
+            if (text.startsWith("KEY:")) {
+                try {
+                    final int code = Integer.parseInt(text.substring(4));
+                    return isAllowedSysKeyCode(code);
+                } catch (NumberFormatException e) {
+                    return false;
+                }
+            }
+            if (text.startsWith("PAD:")) {
+                try {
+                    final int code = Integer.parseInt(text.substring(4));
+                    return code >= 256 && code <= 767;
+                } catch (NumberFormatException e) {
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        private static boolean isAllowedSysKeyCode(int code) {
+            switch (code) {
+                case 1:
+                case 15:
+                case 28:
+                case 57:
+                case 59:
+                case 60:
+                case 61:
+                case 62:
+                case 63:
+                case 64:
+                case 65:
+                case 66:
+                case 67:
+                case 68:
+                case 87:
+                case 88:
+                case 99:
+                case 102:
+                case 104:
+                case 107:
+                case 109:
+                case 113:
+                case 114:
+                case 115:
+                case 139:
+                case 148:
+                case 149:
+                case 158:
+                case 163:
+                case 164:
+                case 165:
+                case 166:
+                case 172:
+                case 212:
+                case 217:
+                case 580:
+                case 582:
+                case 583:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        // ---- Vibration & rumble strength (0% - 100%, step 5%) ------------
+
+        private void buildVibrationCategory(PreferenceScreen screen) {
+            mVibrationCategory = new PreferenceCategory(requireContext());
+            mVibrationCategory.setTitle(R.string.controller_vibration_category);
+            screen.addPreference(mVibrationCategory);
+
+            final SliderPreference haptics = new SliderPreference(requireContext());
+            haptics.setKey("vibrator_strength");
+            haptics.setTitle(R.string.controller_haptics_strength_title);
+            haptics.setSummaryText(getString(R.string.controller_haptics_strength_summary));
+            haptics.setRange(0, 100);
+            haptics.setStep(Pad.VIBRATOR_STEP);
+            haptics.setValue(Pad.vibratorStrength());
+            haptics.setValueFormat(getString(R.string.percent_value_format));
+            haptics.setValueChangedListener((pref, value) -> Pad.setVibratorStrength(value));
+            haptics.setOnValueCommittedListener((pref, value) -> {
+                Pad.setVibratorStrength(value);
+                pulseHapticsPreview();
+            });
+            mVibrationCategory.addPreference(haptics);
+        }
+
+        private void pulseHapticsPreview() {
+            final Context ctx = getContext();
+            if (ctx == null || Pad.vibratorStrength() <= 0) {
+                return;
+            }
+            final Vibrator vibrator = ctx.getSystemService(Vibrator.class);
+            if (vibrator != null && vibrator.hasVibrator()) {
+                vibrator.vibrate(VibrationEffect.createOneShot(24, VibrationEffect.DEFAULT_AMPLITUDE));
+            }
+        }
+
+        /** Rebuilds external controller rumble sliders only when connected pads change. */
+        private void showPadRumbleSliders(FusionClient.Status status) {
+            if (mVibrationCategory == null || getContext() == null) {
+                return;
+            }
+            final Map<String, String> pads = new LinkedHashMap<>();
+            if (status != null && status.available && status.pads != null) {
+                for (FusionClient.Pad pad : status.pads) {
+                    if (!MCU_INTERNAL_KEY.equals(pad.key)) {
+                        pads.put(pad.key, pad.name);
+                    }
+                }
+            }
+            if (pads.isEmpty()) {
+                // Also scan Android InputManager for external pads when Fusion is off.
+                final InputManager im = requireContext().getSystemService(InputManager.class);
+                if (im != null) {
+                    for (int id : im.getInputDeviceIds()) {
+                        final InputDevice dev = im.getInputDevice(id);
+                        if (dev == null || dev.isVirtual()) {
+                            continue;
+                        }
+                        if ((dev.getSources() & InputDevice.SOURCE_GAMEPAD)
+                                != InputDevice.SOURCE_GAMEPAD) {
+                            continue;
+                        }
+                        if (dev.getVendorId() == 0x2020) {
+                            continue;
+                        }
+                        final String key = String.format(Locale.US, "%04x:%04x:%s",
+                                dev.getVendorId(), dev.getProductId(),
+                                (dev.getControllerNumber() >= 0 && isBluetoothDevice(dev))
+                                        ? "bt" : "usb");
+                        if (!pads.containsKey(key)) {
+                            pads.put(key, dev.getName());
+                        }
+                    }
+                }
+            }
+
+            final StringBuilder sig = new StringBuilder();
+            for (Map.Entry<String, String> entry : pads.entrySet()) {
+                sig.append('|').append(entry.getKey()).append(':').append(entry.getValue());
+            }
+            if (sig.toString().equals(mRumbleSignature) && mVibrationCategory.getPreferenceCount() > 1) {
+                return;
+            }
+            mRumbleSignature = sig.toString();
+
+            // Preserve index 0 (the built-in device haptics strength slider).
+            for (int i = mVibrationCategory.getPreferenceCount() - 1; i >= 1; i--) {
+                mVibrationCategory.removePreference(mVibrationCategory.getPreference(i));
+            }
+
+            if (pads.isEmpty()) {
+                final Preference none = new Preference(requireContext());
+                none.setKey("pad_rumble_none");
+                none.setSelectable(false);
+                none.setIconSpaceReserved(false);
+                none.setSummary(R.string.controller_pad_rumble_none);
+                mVibrationCategory.addPreference(none);
+                return;
+            }
+
+            for (Map.Entry<String, String> entry : pads.entrySet()) {
+                final String padKey = entry.getKey();
+                final String padName = entry.getValue();
+                final SliderPreference slider = new SliderPreference(requireContext());
+                slider.setKey("pad_rumble_" + padKey);
+                slider.setTitle(getString(R.string.controller_pad_rumble_title, padName));
+                slider.setSummaryText(getString(R.string.controller_pad_rumble_summary, padKey));
+                slider.setRange(0, 100);
+                slider.setStep(Pad.VIBRATOR_STEP);
+                slider.setValue(FusionClient.rumbleFor(padKey));
+                slider.setValueFormat(getString(R.string.percent_value_format));
+                slider.setValueChangedListener((pref, value) -> {
+                    FusionClient.setRumbleFor(padKey, value);
+                    sendFusionQuiet("FUSION RUMBLE " + padKey + " " + value);
+                });
+                mVibrationCategory.addPreference(slider);
+            }
+        }
+
+        private static boolean isBluetoothDevice(InputDevice dev) {
+            final String desc = dev.getDescriptor();
+            return desc != null && desc.contains(":");
+        }
+
+        private void sendFusionQuiet(String command) {
+            new Thread(() -> {
+                FusionClient client = null;
+                try {
+                    client = FusionClient.open();
+                    client.command(command);
+                } catch (Exception ignored) {
+                    // Property is persisted; daemon adopts it on its next poll.
+                } finally {
+                    FusionClient.closeQuietly(client);
+                }
+            }, "ashfall-fusion-rumble").start();
         }
     }
 }

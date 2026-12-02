@@ -1,0 +1,153 @@
+From 4907e1c8d0fb3cef0cf84f2ce465c8db20b6ec2d Mon Sep 17 00:00:00 2001
+From: T3Code <t3code-bot@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 17:23:39 +0100
+Subject: [PATCH] vibrator: support global strength scaling via
+ persist.ashfall.vibrator.strength
+
+Change-Id: I57c33041fd26a3f548cb43a0b033f277ddd58b1e
+---
+ .../vibrator/PerformPrebakedVibratorStep.java | 18 ++++++
+ .../server/vibrator/VibrationScaler.java      | 57 ++++++++++++++++++-
+ .../vibrator/VibratorManagerService.java      |  3 +
+ 3 files changed, 77 insertions(+), 1 deletion(-)
+
+diff --git a/services/core/java/com/android/server/vibrator/PerformPrebakedVibratorStep.java b/services/core/java/com/android/server/vibrator/PerformPrebakedVibratorStep.java
+index 04c27b071..6bcf9476e 100644
+--- a/services/core/java/com/android/server/vibrator/PerformPrebakedVibratorStep.java
++++ b/services/core/java/com/android/server/vibrator/PerformPrebakedVibratorStep.java
+@@ -63,6 +63,24 @@ final class PerformPrebakedVibratorStep extends AbstractComposedVibratorStep {
+                         + vibrator.getInfo().getId());
+             }
+ 
++            float globalScale = VibrationScaler.getGlobalStrengthScale();
++            if (globalScale < 1f && vibrator.getInfo().hasAmplitudeControl()) {
++                VibrationEffect scaledFallback = getVibration().getFallback(prebaked.getEffectId());
++                if (!(scaledFallback instanceof VibrationEffect.Composed)) {
++                    scaledFallback = VibrationScaler.createScaledPrebakedFallback(
++                            prebaked, globalScale);
++                }
++                if (scaledFallback instanceof VibrationEffect.Composed) {
++                    AbstractVibratorStep fallbackStep = conductor.nextVibrateStep(startTime,
++                            vibrator,
++                            replaceCurrentSegment((VibrationEffect.Composed) scaledFallback),
++                            segmentIndex, mPendingVibratorOffDeadline);
++                    List<Step> fallbackResult = fallbackStep.play();
++                    handleVibratorOnResult(fallbackStep.getVibratorOnDuration());
++                    return fallbackResult;
++                }
++            }
++
+             int stepId = conductor.nextVibratorCallbackStepId(getVibratorId());
+             long vibratorOnResult = vibrator.on(getVibration().id, stepId, prebaked);
+             handleVibratorOnResult(vibratorOnResult);
+diff --git a/services/core/java/com/android/server/vibrator/VibrationScaler.java b/services/core/java/com/android/server/vibrator/VibrationScaler.java
+index c6efe4340..0e7ca419a 100644
+--- a/services/core/java/com/android/server/vibrator/VibrationScaler.java
++++ b/services/core/java/com/android/server/vibrator/VibrationScaler.java
+@@ -17,18 +17,24 @@
+ package com.android.server.vibrator;
+ 
+ import android.annotation.NonNull;
++import android.annotation.Nullable;
+ import android.os.ExternalVibrationScale;
++import android.os.SystemProperties;
+ import android.os.VibrationAttributes;
+ import android.os.VibrationEffect;
+ import android.os.Vibrator;
+ import android.os.vibrator.PrebakedSegment;
++import android.os.vibrator.StepSegment;
+ import android.os.vibrator.VibrationConfig;
++import android.os.vibrator.VibrationEffectSegment;
+ import android.util.IndentingPrintWriter;
+ import android.util.Slog;
+ import android.util.SparseArray;
+ import android.util.proto.ProtoOutputStream;
+ 
+ import java.io.PrintWriter;
++import java.util.ArrayList;
++import java.util.List;
+ import java.util.Locale;
+ 
+ /** Controls vibration scaling. */
+@@ -48,6 +54,9 @@ final class VibrationScaler {
+ 
+     static final float ADAPTIVE_SCALE_NONE = 1f;
+     static final float SCALE_FACTOR_NONE = 1f;
++    static final String PROP_GLOBAL_STRENGTH = "persist.ashfall.vibrator.strength";
++    static final int DEFAULT_GLOBAL_STRENGTH_PCT = 60;
++    private static final float MIN_AUDIBLE_AMPLITUDE = 1f / 255f;
+ 
+     private final VibrationConfig mVibrationConfig;
+     private final VibrationSettings mVibrationSettings;
+@@ -117,7 +126,53 @@ final class VibrationScaler {
+      * @return The adaptive haptics scale.
+      */
+     public float getAdaptiveHapticsScale(int usageHint) {
+-        return mAdaptiveHapticsScales.get(usageHint, ADAPTIVE_SCALE_NONE);
++        return mAdaptiveHapticsScales.get(usageHint, ADAPTIVE_SCALE_NONE)
++                * getGlobalStrengthScale();
++    }
++
++    static int getGlobalStrengthPct() {
++        int pct = SystemProperties.getInt(PROP_GLOBAL_STRENGTH, DEFAULT_GLOBAL_STRENGTH_PCT);
++        return Math.max(0, Math.min(100, pct));
++    }
++
++    static float getGlobalStrengthScale() {
++        return getGlobalStrengthPct() / 100f;
++    }
++
++    @Nullable
++    static VibrationEffect createScaledPrebakedFallback(
++            @NonNull PrebakedSegment prebaked, float scale) {
++        if (scale <= 0f) {
++            return null;
++        }
++        float clamped = Math.max(MIN_AUDIBLE_AMPLITUDE, Math.min(1f, scale));
++        List<VibrationEffectSegment> segments = new ArrayList<>();
++        switch (prebaked.getEffectId()) {
++            case VibrationEffect.EFFECT_TICK:
++            case VibrationEffect.EFFECT_TEXTURE_TICK:
++                segments.add(new StepSegment(
++                        Math.max(MIN_AUDIBLE_AMPLITUDE, 0.45f * clamped), 10));
++                break;
++            case VibrationEffect.EFFECT_CLICK:
++            case VibrationEffect.EFFECT_POP:
++                segments.add(new StepSegment(
++                        Math.max(MIN_AUDIBLE_AMPLITUDE, 0.75f * clamped), 16));
++                break;
++            case VibrationEffect.EFFECT_HEAVY_CLICK:
++            case VibrationEffect.EFFECT_THUD:
++                segments.add(new StepSegment(clamped, 24));
++                break;
++            case VibrationEffect.EFFECT_DOUBLE_CLICK: {
++                float amp = Math.max(MIN_AUDIBLE_AMPLITUDE, 0.75f * clamped);
++                segments.add(new StepSegment(amp, 16));
++                segments.add(new StepSegment(0f, 50));
++                segments.add(new StepSegment(amp, 16));
++                break;
++            }
++            default:
++                return null;
++        }
++        return new VibrationEffect.Composed(segments, -1);
+     }
+ 
+     /**
+diff --git a/services/core/java/com/android/server/vibrator/VibratorManagerService.java b/services/core/java/com/android/server/vibrator/VibratorManagerService.java
+index 3ac6a03f6..0f837e8b1 100644
+--- a/services/core/java/com/android/server/vibrator/VibratorManagerService.java
++++ b/services/core/java/com/android/server/vibrator/VibratorManagerService.java
+@@ -1599,6 +1599,9 @@ public class VibratorManagerService extends IVibratorManagerService.Stub {
+     @GuardedBy("mLock")
+     @Nullable
+     private Status shouldIgnoreVibrationLocked(CallerInfo callerInfo) {
++        if (VibrationScaler.getGlobalStrengthPct() <= 0) {
++            return Status.IGNORED_FOR_SETTINGS;
++        }
+         Status statusFromSettings = mVibrationSettings.shouldIgnoreVibration(callerInfo);
+         if (statusFromSettings != null) {
+             return statusFromSettings;
+-- 
+2.56.0
+

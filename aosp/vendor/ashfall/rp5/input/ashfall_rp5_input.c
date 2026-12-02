@@ -52,6 +52,7 @@
 #include "pointer.h"
 #include "session.h"
 #include "shadow.h"
+#include "syskey.h"
 #include "uinput_dev.h"
 
 #include <dirent.h>
@@ -145,6 +146,21 @@ static const uint16_t mcu_keymap[16] = {
 #define MCU_SYSKEY_MASK \
     ((uint16_t)((1u << MCU_BIT_HOME) | (1u << MCU_BIT_BACK)))
 
+#ifndef KEY_APPSELECT
+#define KEY_APPSELECT 0x244
+#endif
+#ifndef KEY_VOICECOMMAND
+#define KEY_VOICECOMMAND 0x246
+#endif
+#ifndef KEY_ASSISTANT
+#define KEY_ASSISTANT 0x247
+#endif
+
+static const uint16_t mcu_key_caps[] = {
+    BTN_TL, BTN_TR, BTN_SELECT, BTN_START, BTN_THUMBL, BTN_THUMBR,
+    BTN_X,  BTN_Y,  BTN_A,      BTN_B,     BTN_MODE,
+};
+
 /* Payload bits for the D-pad, matching the key table above. */
 #define KEY_BIT_UP    (1u << 8)
 #define KEY_BIT_DOWN  (1u << 9)
@@ -207,6 +223,8 @@ struct pad_handle {
     uint8_t keybits[FUSION_BITS_BYTES(KEY_MAX + 1)];
     uint8_t absbits[FUSION_BITS_BYTES(ABS_MAX + 1)];
     struct ff_relay ff[FUSION_FF_MAX];
+    int applied_rumble_pct;
+    bool has_ff_gain;
     /* Pass-through shadow (#250): valid while pointer.on and fusion off. */
     int shadow_fd;
     char shadow_node[64];
@@ -253,7 +271,8 @@ struct daemon {
     uint8_t rx[4096];
     size_t rx_len;
     uint16_t prev_keys;
-    uint16_t syskey_prev; /* Home/Back state last injected (#185) */
+    uint16_t mcu_raw_keys; /* latest MCU physical key mask */
+    struct syskey_state syskey; /* Home/Back short & long remap state */
     int prev_axes[AXIS_COUNT];
     int good_frames;
 
@@ -384,8 +403,8 @@ static int create_uinput(struct daemon *d, bool fusion_on)
         spec.key_count = fusion_key_cap_count;
         spec.rumble = true;
     } else {
-        spec.keys = mcu_keymap;
-        spec.key_count = (int)ARRAY_SIZE(mcu_keymap);
+        spec.keys = mcu_key_caps;
+        spec.key_count = (int)ARRAY_SIZE(mcu_key_caps);
     }
     spec.axes = axis_codes;
     spec.axis_count = (int)ARRAY_SIZE(axis_codes);
@@ -460,7 +479,20 @@ static int create_pointer_uinput(struct daemon *d)
  */
 static int create_syskey_uinput(struct daemon *d)
 {
-    static const uint16_t syskey_keys[] = {KEY_HOMEPAGE, KEY_BACK};
+    /* Curated system, media, navigation and function keys (no A..Z alpha keys,
+     * so Android never misclassifies this virtual device as a QWERTY keyboard
+     * and suppresses the on-screen keyboard). */
+    static const uint16_t syskey_keys[] = {
+        KEY_ESC, KEY_TAB, KEY_ENTER, KEY_SPACE,
+        KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6,
+        KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12,
+        KEY_SYSRQ, KEY_HOME, KEY_PAGEUP, KEY_END, KEY_PAGEDOWN,
+        KEY_MUTE, KEY_VOLUMEDOWN, KEY_VOLUMEUP,
+        KEY_MENU, KEY_PROG1, KEY_PROG2,
+        KEY_BACK, KEY_NEXTSONG, KEY_PLAYPAUSE, KEY_PREVIOUSSONG, KEY_STOPCD,
+        KEY_HOMEPAGE, KEY_CAMERA, KEY_SEARCH,
+        KEY_APPSELECT, KEY_VOICECOMMAND, KEY_ASSISTANT,
+    };
     struct uinput_dev_spec spec;
     bool rumble = false;
     int fd;
@@ -479,9 +511,8 @@ static int create_syskey_uinput(struct daemon *d)
         ah_logf(AH_LOG_ERROR, "uinput %s: %s", spec.name, strerror(errno));
         return -1;
     }
-    ah_logf(AH_LOG_INFO, "uinput %s created (%04x:%04x, Home/Back keys)",
+    ah_logf(AH_LOG_INFO, "uinput %s created (%04x:%04x, action/system keys)",
             spec.name, spec.vendor, spec.product);
-    d->syskey_prev = 0;
     return fd;
 }
 
@@ -1090,6 +1121,7 @@ struct pad_probe {
      * vendor:product:connection key. */
     struct fusion_node node;
     char key[FUSION_KEY_MAX];
+    bool has_ff_gain;
     bool motion_only; /* log only: the node is left on the sensor path */
 };
 
@@ -1113,11 +1145,13 @@ static bool probe_pad(int fd, struct pad_probe *out)
     uint8_t keybits[FUSION_BITS_BYTES(KEY_MAX + 1)];
     uint8_t absbits[FUSION_BITS_BYTES(ABS_MAX + 1)];
     uint8_t props[FUSION_BITS_BYTES(INPUT_PROP_MAX + 1)];
+    uint8_t ffbits[FUSION_BITS_BYTES(FF_MAX + 1)];
 
     memset(out, 0, sizeof(*out));
     memset(keybits, 0, sizeof(keybits));
     memset(absbits, 0, sizeof(absbits));
     memset(props, 0, sizeof(props));
+    memset(ffbits, 0, sizeof(ffbits));
 
     if (ioctl(fd, EVIOCGID, &out->id) < 0)
         return false;
@@ -1129,6 +1163,8 @@ static bool probe_pad(int fd, struct pad_probe *out)
         memset(absbits, 0, sizeof(absbits));
     if (ioctl(fd, EVIOCGPROP(sizeof(props)), props) < 0)
         memset(props, 0, sizeof(props));
+    if (ioctl(fd, EVIOCGBIT(EV_FF, sizeof(ffbits)), ffbits) >= 0)
+        out->has_ff_gain = fusion_bits_test(ffbits, FF_GAIN);
 
     out->connection = connection_of(&out->id);
     out->node.vendor = out->id.vendor;
@@ -1327,6 +1363,8 @@ static void pad_scan(struct daemon *d)
             handle->fd = fd;
             handle->shadow_fd = -1;
             handle->writable = writable;
+            handle->applied_rumble_pct = -1;
+            handle->has_ff_gain = probe.has_ff_gain;
             snprintf(handle->node, sizeof(handle->node), "%s", node);
             snprintf(handle->name, sizeof(handle->name), "%s", probe.name);
             handle->id = probe.id;
@@ -1388,6 +1426,8 @@ static void pad_scan(struct daemon *d)
         handle->fd = fd;
         handle->shadow_fd = -1;
         handle->writable = writable;
+        handle->applied_rumble_pct = -1;
+        handle->has_ff_gain = probe.has_ff_gain;
         snprintf(handle->node, sizeof(handle->node), "%s", node);
         snprintf(handle->name, sizeof(handle->name), "%s", probe.name);
         handle->id = probe.id;
@@ -1498,12 +1538,74 @@ static void effect_forget(struct daemon *d, int id)
     }
 }
 
-/* Upload `src` to one pad the first time a play request arrives, then replay
- * every play/stop with that pad's own effect id.  Any error is logged and the
- * pad skipped: a pad that stopped answering must never stall the input loop. */
-static int pad_effect(struct pad_handle *pad, const struct ff_effect *src)
+static uint16_t scale_ff_u16(uint16_t v, int pct)
+{
+    uint32_t scaled;
+
+    if (v == 0 || pct <= 0)
+        return 0;
+    if (pct >= 100)
+        return v;
+    scaled = ((uint32_t)v * (uint32_t)pct + 50u) / 100u;
+    if (scaled == 0)
+        scaled = 1;
+    return scaled > 0xffffu ? 0xffffu : (uint16_t)scaled;
+}
+
+static int16_t scale_ff_s16(int16_t v, int pct)
+{
+    int32_t scaled;
+
+    if (v == 0 || pct <= 0)
+        return 0;
+    if (pct >= 100)
+        return v;
+    scaled = ((int32_t)v * pct) / 100;
+    if (scaled == 0)
+        scaled = v > 0 ? 1 : -1;
+    if (scaled > 32767)
+        return 32767;
+    if (scaled < -32768)
+        return -32768;
+    return (int16_t)scaled;
+}
+
+static void pad_apply_rumble_gain(struct pad_handle *pad, int pct)
+{
+    if (!pad || pad->fd < 0 || !pad->writable)
+        return;
+    if (pad->applied_rumble_pct == pct)
+        return;
+    for (int i = 0; i < FUSION_FF_MAX; i++) {
+        if (!pad->ff[i].used)
+            continue;
+        ioctl(pad->fd, EVIOCRMFF, pad->ff[i].pad_id);
+        pad->ff[i].used = false;
+    }
+    if (pad->has_ff_gain) {
+        struct input_event ev;
+
+        memset(&ev, 0, sizeof(ev));
+        ev.type = EV_FF;
+        ev.code = FF_GAIN;
+        ev.value = (pct <= 0) ? 0 : (pct >= 100 ? 0xffff : (pct * 0xffff) / 100);
+        write(pad->fd, &ev, sizeof(ev));
+    }
+    pad->applied_rumble_pct = pct;
+}
+
+/* Upload `src` scaled by `rumble_pct` to one pad the first time a play
+ * request arrives, then replay every play/stop with that pad's own effect id.
+ * Any error is logged and the pad skipped: a pad that stopped answering must
+ * never stall the input loop. */
+static int pad_effect(struct pad_handle *pad, const struct ff_effect *src,
+                      int rumble_pct)
 {
     struct ff_effect effect;
+
+    pad_apply_rumble_gain(pad, rumble_pct);
+    if (rumble_pct <= 0)
+        return -1;
 
     for (int i = 0; i < FUSION_FF_MAX; i++) {
         if (pad->ff[i].used && pad->ff[i].src_id == src->id)
@@ -1514,6 +1616,18 @@ static int pad_effect(struct pad_handle *pad, const struct ff_effect *src)
             continue;
         effect = *src;
         effect.id = -1;
+        if (effect.type == FF_RUMBLE) {
+            effect.u.rumble.strong_magnitude =
+                scale_ff_u16(effect.u.rumble.strong_magnitude, rumble_pct);
+            effect.u.rumble.weak_magnitude =
+                scale_ff_u16(effect.u.rumble.weak_magnitude, rumble_pct);
+        } else if (effect.type == FF_CONSTANT) {
+            effect.u.constant.level =
+                scale_ff_s16(effect.u.constant.level, rumble_pct);
+        } else if (effect.type == FF_PERIODIC) {
+            effect.u.periodic.magnitude =
+                scale_ff_s16(effect.u.periodic.magnitude, rumble_pct);
+        }
         if (ioctl(pad->fd, EVIOCSFF, &effect) < 0) {
             ah_logf(AH_LOG_WARN, "fusion: EVIOCSFF on %s: %s", pad->key,
                     strerror(errno));
@@ -1538,11 +1652,26 @@ static void ff_relay(struct daemon *d, int id, int value)
     for (int i = 0; i < FUSION_MAX_PADS; i++) {
         struct pad_handle *pad = &d->pads[i];
         struct input_event ev;
+        int pct;
         int pad_id;
 
         if (pad->fd < 0 || !pad->writable)
             continue;
-        pad_id = pad_effect(pad, src);
+        pct = fusion_pad_rumble_pct(&d->fusion, pad->key);
+        if (value == 0 || pct <= 0) {
+            pad_apply_rumble_gain(pad, pct);
+            for (int j = 0; j < FUSION_FF_MAX; j++) {
+                if (pad->ff[j].used && pad->ff[j].src_id == id) {
+                    memset(&ev, 0, sizeof(ev));
+                    ev.type = EV_FF;
+                    ev.code = (uint16_t)pad->ff[j].pad_id;
+                    ev.value = 0;
+                    write(pad->fd, &ev, sizeof(ev));
+                }
+            }
+            continue;
+        }
+        pad_id = pad_effect(pad, src, pct);
         if (pad_id < 0)
             continue;
         memset(&ev, 0, sizeof(ev));
@@ -1702,35 +1831,76 @@ static void mcu_release(struct daemon *d)
         d->prev_axes[i] = st.axes[i];
 }
 
-/*
- * Home and Back go through their own device (#185): the gamepad layouts
- * Android matches by name or vendor/product have no HOME/BACK entries, so the
- * events would be dropped there.  Edges only, one SYN per change, and the
- * state is tracked separately from prev_keys because the fusion path keeps its
- * own per-pad state.
- */
-static void syskey_route(struct daemon *d, uint16_t keys)
+static bool mcu_phys_bit_held(uint16_t keys, uint16_t btn_code)
 {
-    const uint16_t changed =
-            (uint16_t)((keys ^ d->syskey_prev) & MCU_SYSKEY_MASK);
-
-    if (changed && d->syskey_fd >= 0) {
-        if (changed & (1u << MCU_BIT_HOME))
-            emit_event(d->syskey_fd, EV_KEY, KEY_HOMEPAGE,
-                       (keys >> MCU_BIT_HOME) & 1);
-        if (changed & (1u << MCU_BIT_BACK))
-            emit_event(d->syskey_fd, EV_KEY, KEY_BACK,
-                       (keys >> MCU_BIT_BACK) & 1);
-        emit_sync(d->syskey_fd);
+    for (int i = 0; i < 16; i++) {
+        if (i == MCU_BIT_HOME || i == MCU_BIT_BACK)
+            continue;
+        if (mcu_keymap[i] == btn_code && ((keys >> i) & 1))
+            return true;
     }
-    d->syskey_prev =
-            (uint16_t)((d->syskey_prev & ~MCU_SYSKEY_MASK) | (keys & MCU_SYSKEY_MASK));
+    return false;
+}
+
+static void syskey_emit(void *ctx, const struct syskey_action *action, bool down)
+{
+    struct daemon *d = ctx;
+
+    if (!d || !action)
+        return;
+    switch (action->kind) {
+    case SYSKEY_SYS:
+        if (d->syskey_fd >= 0 && action->code > 0) {
+            emit_event(d->syskey_fd, EV_KEY, action->code, down ? 1 : 0);
+            emit_sync(d->syskey_fd);
+        }
+        break;
+    case SYSKEY_OVERLAY:
+        if (down && d->control)
+            control_broadcast(d->control, "EVENT OVERLAY_TOGGLE\n");
+        break;
+    case SYSKEY_PAD: {
+        bool effective = mcu_phys_bit_held(d->mcu_raw_keys, action->code) ||
+                         syskey_pad_held(&d->syskey, action->code);
+
+        if (d->fusion_device) {
+            int index = fusion_pad_index(&d->fusion, MCU_KEY);
+
+            if (index >= 0) {
+                fusion_key_event(&d->fusion, index, action->code,
+                                 effective ? 1 : 0);
+                fusion_flush(&d->fusion, sink_emit, d);
+            }
+        } else if (d->uinput_fd >= 0 && !d->grabbed) {
+            emit_event(d->uinput_fd, EV_KEY, action->code, effective ? 1 : 0);
+            emit_sync(d->uinput_fd);
+        }
+        break;
+    }
+    case SYSKEY_NONE:
+    default:
+        break;
+    }
+}
+
+/*
+ * Home and Back go through syskey (#185 + action button remapping): default
+ * binds emit KEY_HOMEPAGE / KEY_BACK on AshFall System Keys, while remaps can
+ * fire system/media keys, gamepad buttons, or OVERLAY_TOGGLE with independent
+ * short-press and long-press actions.
+ */
+static void syskey_route(struct daemon *d, uint16_t keys, int64_t now_ms)
+{
+    d->mcu_raw_keys = keys;
+    syskey_update(&d->syskey, ((keys >> MCU_BIT_HOME) & 1) != 0,
+                  ((keys >> MCU_BIT_BACK) & 1) != 0, now_ms, syskey_emit, d);
 }
 
 /* The MCU state is either the uinput device itself (fusion off) or one pad of
  * the merge (fusion on). */
 static void mcu_release_state(struct daemon *d)
 {
+    d->mcu_raw_keys = 0;
     if (d->fusion_device) {
         int index = fusion_pad_index(&d->fusion, MCU_KEY);
 
@@ -1741,7 +1911,7 @@ static void mcu_release_state(struct daemon *d)
     }
     if (!d->grabbed)
         pointer_release(&d->pointer, pointer_emit, d, &d->pointer_shared);
-    syskey_route(d, 0);
+    syskey_release_all(&d->syskey, syskey_emit, d);
     d->good_frames = 0;
 }
 
@@ -1756,10 +1926,13 @@ static void mcu_to_fusion(struct daemon *d, uint16_t keys,
         if (mcu_keymap[i] == 0)
             continue;
         if (i == MCU_BIT_HOME || i == MCU_BIT_BACK)
-            continue; /* injected through the system-keys device (#185) */
+            continue; /* handled by syskey_route() */
         fusion_key_event(&d->fusion, index, mcu_keymap[i],
-                         (keys >> i) & 1);
+                         ((keys >> i) & 1) ||
+                             syskey_pad_held(&d->syskey, mcu_keymap[i]));
     }
+    fusion_key_event(&d->fusion, index, BTN_MODE,
+                     syskey_pad_held(&d->syskey, BTN_MODE) ? 1 : 0);
     for (int i = 0; i < AXIS_COUNT; i++)
         fusion_abs_event(&d->fusion, index, i, axes[i], now_ms);
 }
@@ -1832,7 +2005,7 @@ static void handle_status(struct daemon *d, const uint8_t *data, size_t len)
         return;
     }
 
-    syskey_route(d, pad_keys);
+    syskey_route(d, pad_keys, now_ms);
 
     if (d->fusion_device) {
         mcu_to_fusion(d, pad_keys, pad_axes, now_ms);
@@ -1849,9 +2022,10 @@ static void handle_status(struct daemon *d, const uint8_t *data, size_t len)
             if (mcu_keymap[i] == 0)
                 continue; /* D-pad bit, reported through ABS_HAT0X/Y */
             if (i == MCU_BIT_HOME || i == MCU_BIT_BACK)
-                continue; /* injected through the system-keys device (#185) */
+                continue; /* handled by syskey_route() */
             emit_event(d->uinput_fd, EV_KEY, mcu_keymap[i],
-                       (pad_keys >> i) & 1);
+                       (((pad_keys >> i) & 1) ||
+                        syskey_pad_held(&d->syskey, mcu_keymap[i])) ? 1 : 0);
         }
         d->prev_keys = pad_keys;
         changed = 1;
@@ -2358,6 +2532,7 @@ static void daemon_tick(struct daemon *d)
         deadzones_read(&d->ctx.dz);
         retry_calibration(&d->ctx, &d->cal_retries, &d->last_cal_ms);
         fusion_settings_read(&d->fusion);
+        syskey_read_props(&d->syskey, syskey_emit, d);
         if (pointer_switch_read(&d->pointer)) {
             apply_pointer_switch(d);
             ah_logf(AH_LOG_INFO, "pointer: %s (property)",
@@ -2365,6 +2540,9 @@ static void daemon_tick(struct daemon *d)
         }
         d->last_props_ms = now;
     }
+
+    if (!d->grabbed)
+        syskey_tick(&d->syskey, now, syskey_emit, d);
 
     uinput_retry(d);
 
@@ -2476,6 +2654,9 @@ int main(void)
     fusion_defaults(&d.fusion);
     fusion_settings_read(&d.fusion);
     d.ctx.fusion = &d.fusion;
+
+    syskey_defaults(&d.syskey);
+    syskey_read_props(&d.syskey, NULL, NULL);
 
     /* External-display pointer (#131): off by default; the AshFall Parts switch
      * in the Fusion QS dialog is the only writer.  #250 gives every source its
@@ -2597,6 +2778,12 @@ int main(void)
 
             if (pointer_ms >= 0 && pointer_ms < timeout)
                 timeout = pointer_ms;
+        }
+        if (!d.grabbed) {
+            int syskey_ms = syskey_next_timeout_ms(&d.syskey, ah_now_ms());
+
+            if (syskey_ms >= 0 && syskey_ms < timeout)
+                timeout = syskey_ms;
         }
         rc = poll(fds, (nfds_t)nfds, timeout);
         if (rc < 0) {

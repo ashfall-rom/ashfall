@@ -476,6 +476,7 @@ static bool visit_layout(void *ctx, const char *key, const char *value,
     memset(entry, 0, sizeof(*entry));
     snprintf(entry->key, sizeof(entry->key), "%s", key);
     entry->layout = layout;
+    entry->rumble_pct = FUSION_DEFAULT_RUMBLE_PCT;
     return true;
 }
 
@@ -517,9 +518,57 @@ static bool visit_remap(void *ctx, const char *key, const char *value,
     entry = &state->out[state->count++];
     memset(entry, 0, sizeof(*entry));
     snprintf(entry->key, sizeof(entry->key), "%s", key);
+    entry->rumble_pct = FUSION_DEFAULT_RUMBLE_PCT;
     memcpy(entry->map, map, sizeof(map[0]) * (size_t)count);
     entry->map_count = count;
     return true;
+}
+
+static int clamp_rumble(int pct)
+{
+    if (pct < 0)
+        return 0;
+    if (pct > 100)
+        return 100;
+    return pct;
+}
+
+static bool visit_rumble(void *ctx, const char *key, const char *value,
+                         size_t value_len)
+{
+    struct layouts_ctx *state = ctx;
+    char text[16];
+    char *end = NULL;
+    long pct;
+    struct fusion_pad_config *entry;
+
+    if (value_len >= sizeof(text) || state->count >= state->max)
+        return false;
+    memcpy(text, value, value_len);
+    text[value_len] = '\0';
+    errno = 0;
+    pct = strtol(text, &end, 10);
+    if (errno != 0 || end == text || (end && *end))
+        return false;
+    entry = &state->out[state->count++];
+    memset(entry, 0, sizeof(*entry));
+    snprintf(entry->key, sizeof(entry->key), "%s", key);
+    entry->layout = FUSION_LAYOUT_DEFAULT;
+    entry->rumble_pct = clamp_rumble((int)pct);
+    return true;
+}
+
+static int fusion_parse_rumble(const char *text, struct fusion_pad_config *out,
+                               int max)
+{
+    struct layouts_ctx state;
+
+    if (!out || max <= 0)
+        return 0;
+    memset(&state, 0, sizeof(state));
+    state.out = out;
+    state.max = max;
+    return walk_entries(text, &state, visit_rumble);
 }
 
 int fusion_parse_remap(const char *text, struct fusion_pad_config *out, int max)
@@ -571,6 +620,7 @@ static struct fusion_pad_config *config_create(struct fusion_state *fs,
     memset(config, 0, sizeof(*config));
     snprintf(config->key, sizeof(config->key), "%s", key);
     config->layout = FUSION_LAYOUT_DEFAULT;
+    config->rumble_pct = FUSION_DEFAULT_RUMBLE_PCT;
     return config;
 }
 
@@ -584,16 +634,18 @@ static void apply_config(struct fusion_state *fs)
             continue;
         config = config_find(fs, pad->key);
         pad->layout = config ? config->layout : FUSION_LAYOUT_DEFAULT;
+        pad->rumble_pct = config ? config->rumble_pct : FUSION_DEFAULT_RUMBLE_PCT;
         pad->map_count = config ? config->map_count : 0;
         if (config)
             memcpy(pad->map, config->map, sizeof(pad->map));
     }
 }
 
-/* One pad has one config: a layout entry and a remap entry for the same key
- * are merged, never kept as two entries. */
+/* One pad has one config: layout, rumble and remap entries for the same key
+ * are merged, never kept as separate entries. */
 static void config_merge(struct fusion_state *fs,
-                         const struct fusion_pad_config *parsed)
+                         const struct fusion_pad_config *parsed,
+                         bool has_rumble)
 {
     struct fusion_pad_config *config = config_find(fs, parsed->key);
 
@@ -601,6 +653,8 @@ static void config_merge(struct fusion_state *fs,
         config->layout = parsed->layout != FUSION_LAYOUT_DEFAULT
                              ? parsed->layout
                              : config->layout;
+        if (has_rumble)
+            config->rumble_pct = parsed->rumble_pct;
         if (parsed->map_count > 0) {
             config->map_count = parsed->map_count;
             memcpy(config->map, parsed->map, sizeof(config->map));
@@ -609,7 +663,10 @@ static void config_merge(struct fusion_state *fs,
     }
     if (fs->config_count >= FUSION_MAX_PADS)
         return;
-    fs->configs[fs->config_count++] = *parsed;
+    fs->configs[fs->config_count] = *parsed;
+    if (!has_rumble)
+        fs->configs[fs->config_count].rumble_pct = FUSION_DEFAULT_RUMBLE_PCT;
+    fs->config_count++;
 }
 
 void fusion_settings_read(struct fusion_state *fs)
@@ -617,6 +674,7 @@ void fusion_settings_read(struct fusion_state *fs)
     char enabled[8];
     char layouts[512];
     char remap[512];
+    char rumble[512];
     struct fusion_pad_config parsed[FUSION_MAX_PADS];
     int count;
     bool changed = false;
@@ -633,21 +691,29 @@ void fusion_settings_read(struct fusion_state *fs)
 
     layouts[0] = '\0';
     remap[0] = '\0';
+    rumble[0] = '\0';
     prop_get_str(PROP_FUSION_LAYOUTS, layouts, sizeof(layouts));
     prop_get_str(PROP_FUSION_REMAP, remap, sizeof(remap));
+    prop_get_str(PROP_PAD_RUMBLE, rumble, sizeof(rumble));
     if (strcmp(layouts, fs->layouts_text) != 0 ||
-        strcmp(remap, fs->remap_text) != 0) {
+        strcmp(remap, fs->remap_text) != 0 ||
+        strcmp(rumble, fs->rumble_text) != 0) {
         snprintf(fs->layouts_text, sizeof(fs->layouts_text), "%s", layouts);
         snprintf(fs->remap_text, sizeof(fs->remap_text), "%s", remap);
+        snprintf(fs->rumble_text, sizeof(fs->rumble_text), "%s", rumble);
         fs->config_count = 0;
         memset(parsed, 0, sizeof(parsed));
         count = fusion_parse_layouts(layouts, parsed, FUSION_MAX_PADS);
         for (int i = 0; i < count; i++)
-            config_merge(fs, &parsed[i]);
+            config_merge(fs, &parsed[i], false);
         memset(parsed, 0, sizeof(parsed));
         count = fusion_parse_remap(remap, parsed, FUSION_MAX_PADS);
         for (int i = 0; i < count; i++)
-            config_merge(fs, &parsed[i]);
+            config_merge(fs, &parsed[i], false);
+        memset(parsed, 0, sizeof(parsed));
+        count = fusion_parse_rumble(rumble, parsed, FUSION_MAX_PADS);
+        for (int i = 0; i < count; i++)
+            config_merge(fs, &parsed[i], true);
         changed = true;
     }
     if (changed)
@@ -747,6 +813,34 @@ bool fusion_set_remap(struct fusion_state *fs, const char *key,
     apply_config(fs);
     fusion_refresh(fs);
     return true;
+}
+
+bool fusion_set_rumble(struct fusion_state *fs, const char *key, int pct)
+{
+    struct fusion_pad_config *config;
+
+    if (!fs || !key || !key[0])
+        return false;
+    config = config_create(fs, key);
+    if (!config)
+        return false;
+    config->rumble_pct = clamp_rumble(pct);
+    apply_config(fs);
+    return true;
+}
+
+int fusion_pad_rumble_pct(const struct fusion_state *fs, const char *key)
+{
+    const struct fusion_pad_config *config;
+
+    if (!fs || !key || !key[0])
+        return FUSION_DEFAULT_RUMBLE_PCT;
+    for (int i = 0; i < fs->config_count; i++) {
+        config = &fs->configs[i];
+        if (!strcmp(config->key, key))
+            return clamp_rumble(config->rumble_pct);
+    }
+    return FUSION_DEFAULT_RUMBLE_PCT;
 }
 
 static bool axis_is_trigger(int slot)

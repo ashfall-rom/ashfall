@@ -126,6 +126,7 @@ PRODUCT_SYSTEM_PROPERTIES += \
     bluetooth.profile.ccp.server.enabled=false \
     bluetooth.profile.hap.client.enabled=false \
     bluetooth.profile.csip.set_coordinator.enabled=false \
-    bluetooth.profile.vcp.controller.enabled=false
+    bluetooth.profile.vcp.controller.enabled=false \
+    ro.config.media_vol_steps=30
 
 # Shared (GSI + device) system properties go above this line.

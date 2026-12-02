@@ -45,10 +45,12 @@ public class SliderPreference extends Preference {
 
     private int mMin;
     private int mMax = 100;
+    private int mStep = 1;
     private int mValue;
     private String mValueFormat = "%d";
     private CharSequence mSummaryText;
     private OnValueChangedListener mListener;
+    private OnValueChangedListener mCommittedListener;
 
     public SliderPreference(Context context) {
         this(context, null);
@@ -67,12 +69,31 @@ public class SliderPreference extends Preference {
         notifyChanged();
     }
 
+    public void setStep(int step) {
+        mStep = Math.max(1, step);
+        mValue = snap(mValue);
+        notifyChanged();
+    }
+
     public void setValue(int value) {
-        final int clamped = Math.max(mMin, Math.min(mMax, value));
+        final int clamped = snap(value);
         if (mValue != clamped) {
             mValue = clamped;
             notifyChanged();
         }
+    }
+
+    public void setOnValueCommittedListener(OnValueChangedListener listener) {
+        mCommittedListener = listener;
+    }
+
+    private int snap(int value) {
+        final int clamped = Math.max(mMin, Math.min(mMax, value));
+        if (mStep <= 1) {
+            return clamped;
+        }
+        final int offset = Math.round((clamped - mMin) / (float) mStep) * mStep;
+        return Math.max(mMin, Math.min(mMax, mMin + offset));
     }
 
     public int getValue() {
@@ -126,11 +147,11 @@ public class SliderPreference extends Preference {
                     return false;
                 }
                 if (keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT) {
-                    changeValue(-1);
+                    changeValue(-mStep);
                     return true;
                 }
                 if (keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) {
-                    changeValue(1);
+                    changeValue(mStep);
                     return true;
                 }
                 return false;
@@ -138,8 +159,9 @@ public class SliderPreference extends Preference {
         }
         if (seekBar != null) {
             seekBar.setEnabled(isEnabled());
-            seekBar.setMax(mMax - mMin);
-            seekBar.setProgress(Math.max(0, Math.min(mMax - mMin, mValue - mMin)));
+            final int maxSteps = Math.max(1, (mMax - mMin) / mStep);
+            seekBar.setMax(maxSteps);
+            seekBar.setProgress(Math.max(0, Math.min(maxSteps, (mValue - mMin) / mStep)));
             // A thumb parked at either end sits in the system back/recents
             // strip.  Keep it a little off the very edge and exclude the
             // slider from the strip while it is dragged (#156 §11); the rest
@@ -158,7 +180,7 @@ public class SliderPreference extends Preference {
                     if (!fromUser) {
                         return;
                     }
-                    mValue = progress + mMin;
+                    mValue = snap(mMin + progress * mStep);
                     if (value != null) {
                         value.setText(String.format(java.util.Locale.US, mValueFormat, mValue));
                     }
@@ -173,6 +195,9 @@ public class SliderPreference extends Preference {
 
                 @Override
                 public void onStopTrackingTouch(SeekBar bar) {
+                    if (mCommittedListener != null) {
+                        mCommittedListener.onValueChanged(SliderPreference.this, mValue);
+                    }
                 }
             });
         }
@@ -180,13 +205,16 @@ public class SliderPreference extends Preference {
 
     /** Applies a D-pad step and updates the row without rebinding it. */
     private void changeValue(int delta) {
-        final int next = Math.max(mMin, Math.min(mMax, mValue + delta));
+        final int next = snap(mValue + delta);
         if (next == mValue) {
             return;
         }
         mValue = next;
         if (mListener != null) {
             mListener.onValueChanged(this, mValue);
+        }
+        if (mCommittedListener != null) {
+            mCommittedListener.onValueChanged(this, mValue);
         }
         // The SeekBar/text are updated through a normal rebind so the caller's
         // listener can also change other rows.

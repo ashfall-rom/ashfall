@@ -25,6 +25,7 @@
 struct client {
     int fd;
     bool raw;
+    bool notify;
     int64_t last_raw_ms;
 };
 
@@ -319,6 +320,20 @@ static void handle_fusion(struct control *control, int fd, char **tokens,
             log_fusion_settings(fs);
             reply(fd, "OK\n");
         }
+    } else if (count == 4 && !strcmp(tokens[1], "RUMBLE")) {
+        char *end = NULL;
+        long pct;
+
+        snprintf(key, sizeof(key), "%s", tokens[2]);
+        errno = 0;
+        pct = strtol(tokens[3], &end, 10);
+        if (errno != 0 || end == tokens[3] || (end && *end) ||
+            !fusion_set_rumble(fs, key, (int)pct)) {
+            reply(fd, "ERR bad rumble setting\n");
+        } else {
+            ah_logf(AH_LOG_INFO, "fusion: rumble %s=%ld%%", key, pct);
+            reply(fd, "OK\n");
+        }
     } else if (count == 2 && !strcmp(tokens[1], "RESCAN")) {
         fs->rescan = true;
         reply(fd, "OK\n");
@@ -361,6 +376,13 @@ static void handle_command(struct control *control, int fd, char *line)
             control->clients[index].raw = !strcmp(tokens[1], "ON");
             control->clients[index].last_raw_ms = 0;
         }
+        reply(fd, "OK\n");
+    } else if (!strcmp(tokens[0], "NOTIFY") && count == 2 &&
+               (!strcmp(tokens[1], "ON") || !strcmp(tokens[1], "OFF"))) {
+        int index = client_index(control, fd);
+
+        if (index >= 0)
+            control->clients[index].notify = !strcmp(tokens[1], "ON");
         reply(fd, "OK\n");
     } else if (!strcmp(tokens[0], "GRAB") && count == 2 &&
                (!strcmp(tokens[1], "ON") || !strcmp(tokens[1], "OFF"))) {
@@ -420,6 +442,7 @@ static void accept_clients(struct control *control)
         }
         control->clients[control->client_count].fd = fd;
         control->clients[control->client_count].raw = false;
+        control->clients[control->client_count].notify = false;
         control->clients[control->client_count].last_raw_ms = 0;
         control->client_count++;
     }
@@ -513,5 +536,26 @@ void control_stream_raw(struct control *control, int64_t now_ms,
             continue;
         }
         client->last_raw_ms = now_ms;
+    }
+}
+
+void control_broadcast(struct control *control, const char *event)
+{
+    size_t len;
+
+    if (!control || !event || !event[0] || control->client_count == 0)
+        return;
+    len = strlen(event);
+    for (int i = 0; i < control->client_count; i++) {
+        struct client *client = &control->clients[i];
+
+        if (!client->notify)
+            continue;
+        if (send(client->fd, event, len, MSG_NOSIGNAL) < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                continue;
+            drop_client(control, i);
+            i--;
+        }
     }
 }

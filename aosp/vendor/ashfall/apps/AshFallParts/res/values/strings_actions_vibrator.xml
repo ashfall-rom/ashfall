@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright (C) 2026 The AshFall Project
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+-->
+<resources>
+    <!-- Vibration & haptics -->
+    <string name="controller_vibration_category">Vibration &amp; haptics</string>
+    <string name="controller_haptics_strength_title">Device haptics strength</string>
+    <string name="controller_haptics_strength_summary">Scales system haptics and feedback from 0% to 100% (5% steps)</string>
+    <string name="controller_pad_rumble_title">%1$s rumble</string>
+    <string name="controller_pad_rumble_summary">Controller vibration strength (%1$s)</string>
+    <string name="controller_pad_rumble_none">No external controllers connected</string>
+
+    <!-- Bottom Home / Back action button remapping -->
+    <string name="controller_actions_category">Action buttons</string>
+    <string name="controller_btn_home_short">Home button — Short press</string>
+    <string name="controller_btn_home_long">Home button — Long press</string>
+    <string name="controller_btn_back_short">Back button — Short press</string>
+    <string name="controller_btn_back_long">Back button — Long press</string>
+
+    <string name="action_none">Disabled</string>
+    <string name="action_home">Home</string>
+    <string name="action_back">Back</string>
+    <string name="action_recents">Recents (App switcher)</string>
+    <string name="action_menu">Menu</string>
+    <string name="action_screenshot">Screenshot</string>
+    <string name="action_overlay_toggle">Toggle Side Overlay</string>
+    <string name="action_play_pause">Media Play / Pause</string>
+    <string name="action_vol_up">Volume Up</string>
+    <string name="action_vol_down">Volume Down</string>
+    <string name="action_mute">Mute</string>
+    <string name="action_search">Search</string>
+    <string name="action_assist">Assistant</string>
+    <string name="action_pad_mode">Gamepad Mode / Guide</string>
+    <string name="action_pad_start">Gamepad Start</string>
+    <string name="action_pad_select">Gamepad Select</string>
+    <string name="action_pad_l3">Gamepad L3</string>
+    <string name="action_pad_r3">Gamepad R3</string>
+    <string name="action_custom">Custom bind…</string>
+    <string name="action_custom_label">Custom (%1$s)</string>
+    <string name="action_custom_title">Custom button bind</string>
+    <string name="action_custom_body">Enter KEY:&lt;linux_code&gt; for system/function/media keys (e.g. KEY:99, KEY:115, KEY:580) or PAD:&lt;linux_code&gt; for gamepad buttons (e.g. PAD:316, PAD:304).</string>
+    <string name="action_custom_hint">KEY:580 or PAD:316</string>
+    <string name="action_custom_invalid">Invalid bind. Allowed: system/media KEY:&lt;code&gt; or gamepad PAD:&lt;code&gt; (&gt;= 256).</string>
+</resources>

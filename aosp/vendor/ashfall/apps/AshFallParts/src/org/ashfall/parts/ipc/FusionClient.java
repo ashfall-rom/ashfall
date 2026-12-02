@@ -55,6 +55,8 @@ public final class FusionClient implements Closeable {
     public static final String PROP_FUSION = "persist.ashfall.pad.fusion";
     public static final String PROP_LAYOUTS = "persist.ashfall.pad.layouts";
     public static final String PROP_REMAP = "persist.ashfall.pad.remap";
+    public static final String PROP_RUMBLE = "persist.ashfall.pad.rumble";
+    public static final int DEFAULT_RUMBLE_PCT = 60;
 
     public static final String MODE_DEFAULT = "DEFAULT";
     public static final String MODE_XBOX = "XBOX";
@@ -274,6 +276,26 @@ public final class FusionClient implements Closeable {
     public static void setRemapFor(String key, String map) {
         final String clean = sanitizeMap(map);
         putValue(PROP_REMAP, key, clean.isEmpty() ? null : clean);
+    }
+
+    /** Per-pad rumble strength 0..100% (5% step, default 60%). */
+    public static int rumbleFor(String key) {
+        final String raw = valueFor(PROP_RUMBLE, key);
+        if (raw.isEmpty()) {
+            return DEFAULT_RUMBLE_PCT;
+        }
+        try {
+            final int parsed = Integer.parseInt(raw.trim());
+            final int clamped = Math.max(0, Math.min(100, parsed));
+            return Math.max(0, Math.min(100, Math.round(clamped / 5f) * 5));
+        } catch (NumberFormatException e) {
+            return DEFAULT_RUMBLE_PCT;
+        }
+    }
+
+    public static void setRumbleFor(String key, int pct) {
+        final int snapped = Math.max(0, Math.min(100, Math.round(pct / 5f) * 5));
+        putValue(PROP_RUMBLE, key, snapped == DEFAULT_RUMBLE_PCT ? null : Integer.toString(snapped));
     }
 
     /** {@code from->to,from->to}: the v1 raw code list (docs/phase6.md §9.7). */

@@ -15,7 +15,9 @@
  *   FUSION ON | OFF           -> OK   (live state; the app owns the property)
  *   FUSION LAYOUT <key> <mode> -> OK | ERR <reason>
  *   FUSION REMAP <key> <map>  -> OK | ERR <reason>   (map: 304->305,305->304)
+ *   FUSION RUMBLE <key> <pct> -> OK | ERR <reason>   (0..100%)
  *   FUSION RESCAN             -> OK   (fresh /dev/input scan on the next tick)
+ *   NOTIFY ON | NOTIFY OFF    -> OK   (receives async EVENT <name> packets)
  *   The fusion grammar is fixed by docs/phase6.md §9.8.
  *
  * The socket itself is created by init (`socket ashfall_input seqpacket 0660
@@ -55,6 +57,10 @@ int control_poll(struct control *control, int timeout_ms);
 /* Stream a raw sample to every subscribed client (100 Hz cap per client). */
 void control_stream_raw(struct control *control, int64_t now_ms,
                         const struct raw_sample *sample);
+
+/* Send a short async event line (e.g. "EVENT OVERLAY_TOGGLE\n") to clients
+ * that subscribed with NOTIFY ON. */
+void control_broadcast(struct control *control, const char *event);
 
 /* True while a client owns GRAB ON: the daemon must not inject into uinput. */
 bool control_grabbed(const struct control *control);
