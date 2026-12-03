@@ -16,14 +16,11 @@
 
 package org.ashfall.parts.qs;
 
-import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
-import org.ashfall.parts.Prefs;
-import org.ashfall.parts.PresetActivity;
 import org.ashfall.parts.R;
 import org.ashfall.parts.hw.Fan;
 import org.ashfall.parts.hw.Preset;
@@ -34,13 +31,10 @@ import org.ashfall.parts.ui.Ui;
  * Fan Quick Settings tile.
  *
  * <p>The tile label is the active preset name and the subtitle is the current
- * temperature (docs/phase5.md §3).  Tapping opens the preset picker dialog;
+ * temperature (docs/phase5.md §3).  Tapping opens the preset picker popup;
  * long-pressing opens the Fan page.
  */
 public class FanTileService extends TileService {
-
-    /** One dialog at a time: a burst of taps must not stack dialogs (#166). */
-    private final DialogGate mGate = new DialogGate("Fan");
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final Runnable mTick = new Runnable() {
@@ -72,38 +66,7 @@ public class FanTileService extends TileService {
 
     @Override
     public void onClick() {
-        // A second tap while the first dialog is still being attached is a
-        // no-op instead of a second stacked dialog (#166).
-        if (!mGate.begin()) {
-            return;
-        }
-        if (isLocked()) {
-            unlockAndRun(this::showPresetDialog);
-        } else {
-            showPresetDialog();
-        }
-    }
-
-    public void showPresetDialog() {
-        if (isLocked()) {
-            // The unlockAndRun started by the tap never ran, so nothing will
-            // reopen the gate: release it here or the tile stays dead.
-            mGate.release();
-            return;
-        }
-        final FanDialog dialog = new FanDialog(this, new FanDialog.Listener() {
-            @Override
-            public void onPresetChanged() {
-                updateTile();
-            }
-
-            @Override
-            public void onEditPresets() {
-                startActivity(new Intent(FanTileService.this, PresetActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            }
-        });
-        showDialog(mGate.track(dialog));
+        startActivityAndCollapse(QsPopupActivity.pendingIntent(this, QsPopupActivity.KIND_FAN));
     }
 
 

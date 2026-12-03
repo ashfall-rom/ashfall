@@ -16,7 +16,6 @@
 
 package org.ashfall.parts.qs;
 
-import android.content.Intent;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
@@ -25,13 +24,10 @@ import org.ashfall.parts.hw.Led;
 import org.ashfall.parts.ui.Ui;
 
 /**
- * Lighting Quick Settings tile.  Tapping opens the lighting dialog; long-press
+ * Lighting Quick Settings tile.  Tapping opens the lighting popup; long-press
  * opens the full Lighting page.
  */
 public class LightingTileService extends TileService {
-
-    /** One dialog at a time: a burst of taps must not stack dialogs (#166). */
-    private final DialogGate mGate = new DialogGate("Lighting");
 
     @Override
     public void onStartListening() {
@@ -47,27 +43,8 @@ public class LightingTileService extends TileService {
 
     @Override
     public void onClick() {
-        // A second tap while the first dialog is still being attached is a
-        // no-op instead of a second stacked dialog (#166).
-        if (!mGate.begin()) {
-            return;
-        }
-        if (isLocked()) {
-            unlockAndRun(this::showLightingDialog);
-        } else {
-            showLightingDialog();
-        }
-    }
-
-    public void showLightingDialog() {
-        if (isLocked()) {
-            // The unlockAndRun started by the tap never ran, so nothing will
-            // reopen the gate: release it here or the tile stays dead.
-            mGate.release();
-            return;
-        }
-        final LightingDialog dialog = new LightingDialog(this, this::updateTile);
-        showDialog(mGate.track(dialog));
+        startActivityAndCollapse(
+                QsPopupActivity.pendingIntent(this, QsPopupActivity.KIND_LIGHTING));
     }
 
 

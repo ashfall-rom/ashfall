@@ -16,13 +16,11 @@
 
 package org.ashfall.parts.qs;
 
-import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
-import org.ashfall.parts.PowerPresetActivity;
 import org.ashfall.parts.R;
 import org.ashfall.parts.hw.Power;
 import org.ashfall.parts.hw.PowerPreset;
@@ -32,15 +30,12 @@ import org.ashfall.parts.hw.PowerPresetStore;
  * Power Quick Settings tile (#124).
  *
  * <p>The label is the active preset name and the subtitle is the live CPU/GPU
- * clock summary (docs/parts.md §3).  Tapping opens the preset picker dialog;
+ * clock summary (docs/parts.md §3).  Tapping opens the preset picker popup;
  * long-pressing opens the Power page through {@code TilePreferencesActivity}.
  * The tile is always active: three built-in presets always exist, so some power
  * preset is always in effect.
  */
 public class PowerTileService extends TileService {
-
-    /** One dialog at a time: a burst of taps must not stack dialogs (#166). */
-    private final DialogGate mGate = new DialogGate("Power");
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final Runnable mTick = new Runnable() {
@@ -72,39 +67,7 @@ public class PowerTileService extends TileService {
 
     @Override
     public void onClick() {
-        // A second tap while the first dialog is still being attached is a
-        // no-op instead of a second stacked dialog (#166).
-        if (!mGate.begin()) {
-            return;
-        }
-        if (isLocked()) {
-            unlockAndRun(this::showPresetDialog);
-        } else {
-            showPresetDialog();
-        }
-    }
-
-    public void showPresetDialog() {
-        if (isLocked()) {
-            // The unlockAndRun started by the tap never ran, so nothing will
-            // reopen the gate: release it here or the tile stays dead.
-            mGate.release();
-            return;
-        }
-        final PowerDialog dialog = new PowerDialog(this, new PowerDialog.Listener() {
-            @Override
-            public void onPresetChanged() {
-                updateTile();
-            }
-
-            @Override
-            public void onEditPresets() {
-                // The preset editor (#156 §5) is the same screen the page opens.
-                startActivity(new Intent(PowerTileService.this, PowerPresetActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            }
-        });
-        showDialog(mGate.track(dialog));
+        startActivityAndCollapse(QsPopupActivity.pendingIntent(this, QsPopupActivity.KIND_POWER));
     }
 
     private void updateTile() {

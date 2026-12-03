@@ -229,6 +229,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Translucent Activity host for the four QS tile popups. -->
+        <activity
+            android:name=".qs.QsPopupActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.AshFall.PopupHost" />
+
         <!-- Fan Quick Settings tile: tap opens the preset picker dialog. -->
         <service
             android:name=".qs.FanTileService"

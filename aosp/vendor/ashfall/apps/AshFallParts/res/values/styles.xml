@@ -60,9 +60,19 @@
         <item name="android:colorAccent">@android:color/system_accent1_500</item>
     </style>
 
-    <!-- Quick Settings tile dialogs.  The window type (TYPE_QS_DIALOG) is set
-         by TileService.showDialog(); only the decoration is ours. -->
+    <!-- Quick Settings tile dialogs.  The window type is standard Activity-hosted
+         application dialog via QsPopupActivity; only the decoration is ours. -->
     <style name="Theme.AshFall.QsDialog" parent="@style/Theme.AshFall.Dialog" />
+
+    <!-- Transparent host theme for QsPopupActivity so only the Dialog card
+         draws a surface and dim scrim. -->
+    <style name="Theme.AshFall.PopupHost" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 
     <!-- Explicit sizes/colours rather than textAppearance: a Dialog created
          from a Service inherits a different theme chain, and framework text
