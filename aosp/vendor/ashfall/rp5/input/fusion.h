@@ -28,6 +28,7 @@
 #ifndef ASHFALL_FUSION_H
 #define ASHFALL_FUSION_H
 
+#include "mapping.h"
 #include "session.h"
 
 #include <stdbool.h>
@@ -149,6 +150,10 @@ struct fusion_state {
     char enabled_text[8];
     char layouts_text[512];
     char remap_text[512];
+
+    enum trigger_mode trigger_mode;
+    bool l2_digital;
+    bool r2_digital;
 };
 
 /* absinfo read from the pad, indexed by ABS code. */
@@ -229,10 +234,15 @@ bool fusion_node_mergeable(const struct fusion_node *node, char *key,
 /* Hotplug: does this /dev/input inotify event require a rescan? */
 bool fusion_hotplug_scan(unsigned int mask, const char *name);
 
-/* Which ABS code feeds each merged axis slot (0 = the pad lacks it).  External
- * pads disagree here: Android/VirtualGamepad pads use ABS_BRAKE/ABS_GAS for
- * the triggers and ABS_Z/ABS_RZ for the right stick, while HID Xbox pads use
- * ABS_Z/ABS_RZ for the triggers and ABS_RX/ABS_RY for the right stick. */
+/* Sentinel in fusion_axis_sources() output when a pad lacks an axis slot.
+ * Must not be 0 because ABS_X == 0. */
+#define FUSION_AXIS_NONE UINT16_MAX
+
+/* Which ABS code feeds each merged axis slot (FUSION_AXIS_NONE = the pad
+ * lacks it).  External pads disagree here: Android/VirtualGamepad pads use
+ * ABS_BRAKE/ABS_GAS for the triggers and ABS_Z/ABS_RZ for the right stick,
+ * while HID Xbox pads use ABS_Z/ABS_RZ for the triggers and ABS_RX/ABS_RY for
+ * the right stick. */
 void fusion_axis_sources(const struct fusion_absinfo *info,
                          uint16_t out[FUSION_AXIS_COUNT]);
 
@@ -298,6 +308,9 @@ void fusion_refresh(struct fusion_state *fs);
 /* The uinput device was (re)created: the kernel holds no state, so the next
  * flush must send every held key and every axis. */
 void fusion_reset_reported(struct fusion_state *fs);
+
+/* Set L2/R2 trigger behavior (analog, digital, both) and mark axes dirty. */
+void fusion_set_trigger_mode(struct fusion_state *fs, enum trigger_mode mode);
 
 /* Release everything still reported (fusion off / shutdown), reusing the
  * session.c release rules; the reported state is then clean and dirty-marked. */

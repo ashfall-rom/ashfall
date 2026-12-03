@@ -78,6 +78,41 @@
                 style="@style/AshFallSection"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:text="@string/controller_trigger_mode_title" />
+
+            <RadioGroup
+                android:id="@+id/fusion_qs_trigger_mode"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:orientation="horizontal">
+
+                <RadioButton
+                    android:id="@+id/fusion_qs_trigger_analog"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:text="@string/controller_trigger_mode_analog" />
+
+                <RadioButton
+                    android:id="@+id/fusion_qs_trigger_digital"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:text="@string/controller_trigger_mode_digital" />
+
+                <RadioButton
+                    android:id="@+id/fusion_qs_trigger_both"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:text="@string/controller_trigger_mode_both" />
+            </RadioGroup>
+
+            <TextView
+                style="@style/AshFallSection"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:text="@string/fusion_pads_title" />
 
             <LinearLayout

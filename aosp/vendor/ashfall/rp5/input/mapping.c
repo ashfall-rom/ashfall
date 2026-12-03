@@ -7,7 +7,9 @@
 #include "plat.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 void deadzones_default(struct deadzones *dz)
 {
@@ -117,4 +119,85 @@ int trigger_apply_deadzone(int value, int trigger_pct)
     if (v > 1.0)
         v = 1.0;
     return (int)lround(v * 255.0);
+}
+
+void trigger_mode_defaults(struct trigger_mode_state *tm)
+{
+    if (!tm)
+        return;
+    memset(tm, 0, sizeof(*tm));
+    tm->mode = TRIGGER_MODE_ANALOG;
+}
+
+const char *trigger_mode_name(enum trigger_mode mode)
+{
+    switch (mode) {
+    case TRIGGER_MODE_DIGITAL:
+        return "digital";
+    case TRIGGER_MODE_BOTH:
+        return "both";
+    case TRIGGER_MODE_ANALOG:
+    default:
+        return "analog";
+    }
+}
+
+bool trigger_mode_parse(const char *text, enum trigger_mode *out)
+{
+    if (!text || !out)
+        return false;
+    if (!strcasecmp(text, "analog")) {
+        *out = TRIGGER_MODE_ANALOG;
+        return true;
+    }
+    if (!strcasecmp(text, "digital")) {
+        *out = TRIGGER_MODE_DIGITAL;
+        return true;
+    }
+    if (!strcasecmp(text, "both")) {
+        *out = TRIGGER_MODE_BOTH;
+        return true;
+    }
+    return false;
+}
+
+bool trigger_mode_observe(struct trigger_mode_state *tm, const char *text)
+{
+    enum trigger_mode next = TRIGGER_MODE_ANALOG;
+    const char *raw = text ? text : "";
+    bool changed;
+
+    if (!tm)
+        return false;
+    if (!strcmp(raw, tm->prop_text))
+        return false;
+    snprintf(tm->prop_text, sizeof(tm->prop_text), "%s", raw);
+    if (raw[0] != '\0' && !trigger_mode_parse(raw, &next)) {
+        ah_logf(AH_LOG_WARN, "%s=%s is not analog|digital|both, using analog",
+                PROP_TRIGGER_MODE, raw);
+        next = TRIGGER_MODE_ANALOG;
+    }
+    changed = next != tm->mode;
+    tm->mode = next;
+    return changed;
+}
+
+bool trigger_mode_read(struct trigger_mode_state *tm)
+{
+    char buf[16];
+
+    if (!tm)
+        return false;
+    buf[0] = '\0';
+    prop_get_str(PROP_TRIGGER_MODE, buf, sizeof(buf));
+    return trigger_mode_observe(tm, buf);
+}
+
+bool trigger_digital_hysteresis(int value, bool was_down)
+{
+    if (value >= TRIGGER_DIGITAL_ON)
+        return true;
+    if (value <= TRIGGER_DIGITAL_OFF)
+        return false;
+    return was_down;
 }

@@ -891,15 +891,34 @@ static void test_fusion_axis_sources(void)
     CHECK_EQ(src[FUSION_AXIS_RX], ABS_RX);
     CHECK_EQ(src[FUSION_AXIS_RY], ABS_RY);
 
-    /* A pad with neither triggers nor a right stick classified as one. */
+    /* HID Xbox with 10-bit triggers (0..1023) and right stick on ABS_RX/ABS_RY. */
+    info[ABS_Z].maximum = 1023;
+    info[ABS_RZ].maximum = 1023;
+    fusion_axis_sources(info, src);
+    CHECK_EQ(src[FUSION_AXIS_L2], ABS_Z);
+    CHECK_EQ(src[FUSION_AXIS_R2], ABS_RZ);
+    CHECK_EQ(src[FUSION_AXIS_RX], ABS_RX);
+    CHECK_EQ(src[FUSION_AXIS_RY], ABS_RY);
+
+    /* A pad with neither triggers nor a right stick classified as one.
+     * ABS_X == 0 must still map to LX, never collide with unassigned slots. */
     memset(info, 0, sizeof(info));
     info[ABS_X].present = true;
     info[ABS_Y].present = true;
     fusion_axis_sources(info, src);
-    CHECK_EQ(src[FUSION_AXIS_L2], 0);
-    CHECK_EQ(src[FUSION_AXIS_R2], 0);
-    CHECK_EQ(src[FUSION_AXIS_RX], 0);
-    CHECK_EQ(src[FUSION_AXIS_RY], 0);
+    CHECK_EQ(src[FUSION_AXIS_LX], ABS_X);
+    CHECK_EQ(src[FUSION_AXIS_LY], ABS_Y);
+    CHECK_EQ(src[FUSION_AXIS_L2], FUSION_AXIS_NONE);
+    CHECK_EQ(src[FUSION_AXIS_R2], FUSION_AXIS_NONE);
+    CHECK_EQ(src[FUSION_AXIS_RX], FUSION_AXIS_NONE);
+    CHECK_EQ(src[FUSION_AXIS_RY], FUSION_AXIS_NONE);
+    {
+        struct shadow_source minimal = { .axis_src = src };
+
+        CHECK_EQ(shadow_axis_slot(&minimal, ABS_X), FUSION_AXIS_LX);
+        CHECK_EQ(shadow_axis_slot(&minimal, ABS_Y), FUSION_AXIS_LY);
+        CHECK_EQ(shadow_axis_slot(&minimal, ABS_Z), -1);
+    }
 }
 
 static void test_fusion_button_union(void)
@@ -989,18 +1008,18 @@ static void test_fusion_axis_resolution(void)
     fusion_abs_event(&fs, p0, FUSION_AXIS_L2, 100, 2005);
     fusion_abs_event(&fs, p1, FUSION_AXIS_L2, 200, 2006);
     flush_into(&fs, &cap);
-    CHECK(has_event(&cap, EV_ABS, ABS_BRAKE, 200));
+    CHECK(has_event(&cap, EV_ABS, ABS_Z, 200));
 
     fusion_abs_event(&fs, p1, FUSION_AXIS_L2, 50, 2007);
     flush_into(&fs, &cap);
-    CHECK(has_event(&cap, EV_ABS, ABS_BRAKE, 100));
+    CHECK(has_event(&cap, EV_ABS, ABS_Z, 100));
 
     /* Range clamping: a wild pad value cannot break the advertised range. */
     fusion_abs_event(&fs, p0, FUSION_AXIS_L2, 9999, 2008);
     fusion_abs_event(&fs, p0, FUSION_AXIS_LX, 99999, 2009);
     fusion_abs_event(&fs, p0, FUSION_AXIS_HATX, 7, 2010);
     flush_into(&fs, &cap);
-    CHECK(has_event(&cap, EV_ABS, ABS_BRAKE, 255));
+    CHECK(has_event(&cap, EV_ABS, ABS_Z, 255));
     CHECK(has_event(&cap, EV_ABS, ABS_X, 32767));
     CHECK(has_event(&cap, EV_ABS, ABS_HAT0X, 1));
 }
@@ -1026,13 +1045,13 @@ static void test_fusion_axis_scaling(void)
     fusion_abs_event(&fs, pad, FUSION_AXIS_L2, 1023, 2001);
     flush_into(&fs, &cap);
     CHECK(has_event(&cap, EV_ABS, ABS_X, 32767));
-    CHECK(has_event(&cap, EV_ABS, ABS_BRAKE, 255));
+    CHECK(has_event(&cap, EV_ABS, ABS_Z, 255));
 
     fusion_abs_event(&fs, pad, FUSION_AXIS_LX, -127, 2002);
     fusion_abs_event(&fs, pad, FUSION_AXIS_L2, 0, 2003);
     flush_into(&fs, &cap);
     CHECK(has_event(&cap, EV_ABS, ABS_X, -32768));
-    CHECK(has_event(&cap, EV_ABS, ABS_BRAKE, 0));
+    CHECK(has_event(&cap, EV_ABS, ABS_Z, 0));
 
     /* Rest maps to rest, so the merge's "non-resting" rule still works. */
     fusion_abs_event(&fs, pad, FUSION_AXIS_LX, 0, 2004);
@@ -1140,10 +1159,10 @@ static void test_fusion_consume(void)
     fusion_pad_consume_pointer_inputs(&fs, pad);
     flush_into(&fs, &cap);
     CHECK(has_event(&cap, EV_KEY, BTN_TR, 0));
-    CHECK(has_event(&cap, EV_ABS, ABS_Z, 0));   /* right stick slot */
-    CHECK(has_event(&cap, EV_ABS, ABS_GAS, 0)); /* analog R2 slot */
+    CHECK(has_event(&cap, EV_ABS, ABS_RX, 0));   /* right stick slot */
+    CHECK(has_event(&cap, EV_ABS, ABS_RZ, 0));   /* analog R2 slot */
     CHECK(!has_event(&cap, EV_KEY, BTN_A, 0));
-    CHECK(has_event(&cap, EV_ABS, ABS_BRAKE, 100)); /* L2 is not owned */
+    CHECK(has_event(&cap, EV_ABS, ABS_Z, 100)); /* L2 is not owned */
     CHECK_EQ(fs.pads[pad].abs[FUSION_AXIS_RX], 0);
     CHECK_EQ(fs.pads[pad].abs[FUSION_AXIS_R2], 0);
     CHECK_EQ(fs.pads[pad].abs[FUSION_AXIS_L2], 100);
@@ -1188,17 +1207,17 @@ static void test_fusion_consume_rules(void)
     flush_into(&fs, &cap);
     CHECK(has_event(&cap, EV_KEY, BTN_A, 1));
     CHECK(has_event(&cap, EV_KEY, BTN_X, 1));
-    CHECK(has_event(&cap, EV_ABS, ABS_BRAKE, 255));
+    CHECK(has_event(&cap, EV_ABS, ABS_Z, 255));
     CHECK(has_event(&cap, EV_ABS, ABS_HAT0X, 1));
     CHECK(!has_event(&cap, EV_KEY, BTN_TR, 1));
-    CHECK(!has_event(&cap, EV_ABS, ABS_Z, 20000));
+    CHECK(!has_event(&cap, EV_ABS, ABS_RX, 20000));
 
     /* Same values when the pointer stops owning them: they re-report. */
     fusion_key_event(&fs, a, BTN_TR, 1);
     fusion_abs_event(&fs, a, FUSION_AXIS_RX, 20000, 2002);
     flush_into(&fs, &cap);
     CHECK(has_event(&cap, EV_KEY, BTN_TR, 1));
-    CHECK(has_event(&cap, EV_ABS, ABS_Z, 20000));
+    CHECK(has_event(&cap, EV_ABS, ABS_RX, 20000));
 }
 
 static void test_fusion_remap(void)
@@ -1288,7 +1307,7 @@ static void test_fusion_topology_and_grab(void)
     CHECK(fusion_release(&fs, capture, &cap) > 0);
     CHECK(has_event(&cap, EV_KEY, BTN_A, 0));
     CHECK(has_event(&cap, EV_ABS, ABS_X, 0));
-    CHECK(has_event(&cap, EV_ABS, ABS_BRAKE, 0));
+    CHECK(has_event(&cap, EV_ABS, ABS_Z, 0));
     CHECK_EQ(count_type(&cap, EV_SYN), 1);
     /* Nothing is left reported, so a second release emits nothing. */
     flush_into(&fs, &cap); /* also DIRTY-marks every axis again */
@@ -1300,7 +1319,7 @@ static void test_fusion_topology_and_grab(void)
     flush_into(&fs, &cap);
     CHECK(has_event(&cap, EV_KEY, BTN_A, 1));
     CHECK(has_event(&cap, EV_ABS, ABS_X, 12000));
-    CHECK(has_event(&cap, EV_ABS, ABS_BRAKE, 100));
+    CHECK(has_event(&cap, EV_ABS, ABS_Z, 100));
     CHECK_EQ(count_type(&cap, EV_ABS), FUSION_AXIS_COUNT);
     CHECK_EQ(count_type(&cap, EV_SYN), 1);
 
@@ -1638,9 +1657,16 @@ static void fake_init(struct uinput_fake *fake, struct uinput_dev_ops *ops)
 }
 
 /* The full fusion capability set, exactly as the daemon advertises it. */
+static struct input_absinfo g_fusion_absinfo[FUSION_AXIS_COUNT];
+
 static void fusion_spec(struct uinput_dev_spec *spec)
 {
     memset(spec, 0, sizeof(*spec));
+    memset(g_fusion_absinfo, 0, sizeof(g_fusion_absinfo));
+    for (int i = 0; i < FUSION_AXIS_COUNT; i++) {
+        fusion_slot_axis_range(i, &g_fusion_absinfo[i].minimum,
+                               &g_fusion_absinfo[i].maximum);
+    }
     spec->name = FUSION_NAME_ON;
     spec->bustype = BUS_USB;
     spec->vendor = FUSION_VID;
@@ -1650,6 +1676,7 @@ static void fusion_spec(struct uinput_dev_spec *spec)
     spec->key_count = fusion_key_cap_count;
     spec->axes = fusion_axis_codes;
     spec->axis_count = FUSION_AXIS_COUNT;
+    spec->absinfo = g_fusion_absinfo;
     spec->rumble = true;
 }
 
@@ -1697,7 +1724,18 @@ static void test_uinput_fusion_caps(void)
     CHECK_EQ(call_count_of(&fake, UI_SET_KEYBIT, BTN_A), 1);
     CHECK_EQ(call_count_of(&fake, UI_SET_KEYBIT, BTN_MODE), 1);
     CHECK_EQ(call_count_of(&fake, UI_SET_ABSBIT, ABS_HAT0X), 1);
-    CHECK_EQ(call_count_of(&fake, UI_SET_ABSBIT, ABS_BRAKE), 1);
+    CHECK_EQ(call_count_of(&fake, UI_SET_ABSBIT, ABS_Z), 1);
+    CHECK_EQ(call_count_of(&fake, UI_SET_ABSBIT, ABS_RX), 1);
+    CHECK_EQ(call_count_of(&fake, UI_SET_ABSBIT, ABS_RY), 1);
+    {
+        const struct uinput_abs_setup *l2 = abs_setup_of(&fake, ABS_Z);
+        const struct uinput_abs_setup *rx = abs_setup_of(&fake, ABS_RX);
+
+        CHECK(l2 != NULL && l2->absinfo.minimum == 0 &&
+              l2->absinfo.maximum == 255);
+        CHECK(rx != NULL && rx->absinfo.minimum == -32768 &&
+              rx->absinfo.maximum == 32767);
+    }
     for (int i = 0; i < spec.key_count; i++) {
         if (spec.keys[i] == 0)
             continue;
@@ -2797,6 +2835,7 @@ static void test_shadow_spec_hid(void)
     bool rumble = false;
 
     shadow_fix_hid(&fix);
+    CHECK_EQ(shadow_axis_slot(&fix.src, ABS_X), FUSION_AXIS_LX);
     CHECK_EQ(shadow_axis_slot(&fix.src, ABS_Z), FUSION_AXIS_L2);
     CHECK_EQ(shadow_axis_slot(&fix.src, ABS_RX), FUSION_AXIS_RX);
     CHECK_EQ(shadow_axis_slot(&fix.src, ABS_BRAKE), -1);
@@ -3057,6 +3096,90 @@ static void test_syskey_remap(void)
     unsetenv(PROP_SYSKEY_BACK_LONG);
 }
 
+static void test_trigger_mode(void)
+{
+    struct trigger_mode_state tm;
+    enum trigger_mode parsed = TRIGGER_MODE_ANALOG;
+
+    trigger_mode_defaults(&tm);
+    CHECK_EQ(tm.mode, TRIGGER_MODE_ANALOG);
+    CHECK(strcmp(trigger_mode_name(TRIGGER_MODE_ANALOG), "analog") == 0);
+    CHECK(strcmp(trigger_mode_name(TRIGGER_MODE_DIGITAL), "digital") == 0);
+    CHECK(strcmp(trigger_mode_name(TRIGGER_MODE_BOTH), "both") == 0);
+
+    CHECK(trigger_mode_parse("digital", &parsed) &&
+          parsed == TRIGGER_MODE_DIGITAL);
+    CHECK(trigger_mode_parse("BOTH", &parsed) && parsed == TRIGGER_MODE_BOTH);
+    CHECK(trigger_mode_parse("Analog", &parsed) &&
+          parsed == TRIGGER_MODE_ANALOG);
+    CHECK(!trigger_mode_parse("bogus", &parsed));
+
+    CHECK(!trigger_mode_observe(&tm, ""));
+    CHECK(trigger_mode_observe(&tm, "digital"));
+    CHECK_EQ(tm.mode, TRIGGER_MODE_DIGITAL);
+    CHECK(!trigger_mode_observe(&tm, "digital"));
+    CHECK(trigger_mode_observe(&tm, "both"));
+    CHECK_EQ(tm.mode, TRIGGER_MODE_BOTH);
+    /* Invalid text falls back to analog and logs once. */
+    CHECK(trigger_mode_observe(&tm, "invalid"));
+    CHECK_EQ(tm.mode, TRIGGER_MODE_ANALOG);
+    CHECK(!trigger_mode_observe(&tm, "invalid"));
+
+    /* Hysteresis: on >= 128, off <= 96, hold in between. */
+    CHECK(!trigger_digital_hysteresis(127, false));
+    CHECK(trigger_digital_hysteresis(128, false));
+    CHECK(trigger_digital_hysteresis(100, true));
+    CHECK(!trigger_digital_hysteresis(96, true));
+}
+
+static void test_fusion_trigger_mode(void)
+{
+    struct fusion_state fs;
+    struct captured cap;
+    int mcu;
+    int ext;
+
+    fusion_defaults(&fs);
+    fusion_pad_add(&fs, "2020:3001:mcu", "RP5 internal (MCU)", FUSION_CONN_MCU,
+                   1000);
+    fusion_pad_add(&fs, "057e:2009:bt", "Switch Pro", FUSION_CONN_BT, 1000);
+    mcu = fusion_pad_index(&fs, "2020:3001:mcu");
+    ext = fusion_pad_index(&fs, "057e:2009:bt");
+    CHECK(mcu >= 0 && ext >= 0);
+    flush_prime(&fs);
+
+    /* Analog (default): analog trigger emits ABS_Z, suppresses BTN_TL2. */
+    fusion_abs_event(&fs, mcu, FUSION_AXIS_L2, 200, 1001);
+    flush_into(&fs, &cap);
+    CHECK(has_event(&cap, EV_ABS, ABS_Z, 200));
+    CHECK(!has_event(&cap, EV_KEY, BTN_TL2, 1));
+
+    /* Switch to Digital: BTN_TL2 goes 1 and ABS_Z drops to 0. */
+    fusion_set_trigger_mode(&fs, TRIGGER_MODE_DIGITAL);
+    flush_into(&fs, &cap);
+    CHECK(has_event(&cap, EV_KEY, BTN_TL2, 1));
+    CHECK(has_event(&cap, EV_ABS, ABS_Z, 0));
+
+    /* Switch to Both: ABS_Z returns to 200 while BTN_TL2 stays 1. */
+    fusion_set_trigger_mode(&fs, TRIGGER_MODE_BOTH);
+    flush_into(&fs, &cap);
+    CHECK(has_event(&cap, EV_ABS, ABS_Z, 200));
+    CHECK(!has_event(&cap, EV_KEY, BTN_TL2, 0));
+
+    /* Digital-only external pad pressing BTN_TL2 works in Analog mode too. */
+    fusion_abs_event(&fs, mcu, FUSION_AXIS_L2, 0, 1002);
+    flush_into(&fs, &cap);
+    CHECK(has_event(&cap, EV_ABS, ABS_Z, 0));
+    CHECK(has_event(&cap, EV_KEY, BTN_TL2, 0));
+
+    fusion_set_trigger_mode(&fs, TRIGGER_MODE_ANALOG);
+    flush_prime(&fs);
+    fusion_key_event(&fs, ext, BTN_TL2, 1);
+    flush_into(&fs, &cap);
+    CHECK(has_event(&cap, EV_ABS, ABS_Z, 255));
+    CHECK(!has_event(&cap, EV_KEY, BTN_TL2, 1));
+}
+
 int main(void)
 {
     make_dir();
@@ -3114,6 +3237,8 @@ int main(void)
     test_fusion_hotplug();
     test_screen_state();
     test_syskey_remap();
+    test_trigger_mode();
+    test_fusion_trigger_mode();
 
     {
         char cmd[PATH_MAX + 32];

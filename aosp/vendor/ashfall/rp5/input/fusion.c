@@ -21,7 +21,7 @@
 #include <linux/input.h>
 
 const uint16_t fusion_axis_codes[FUSION_AXIS_COUNT] = {
-    ABS_BRAKE, ABS_GAS, ABS_X, ABS_Y, ABS_Z, ABS_RZ, ABS_HAT0X, ABS_HAT0Y,
+    ABS_Z, ABS_RZ, ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_HAT0X, ABS_HAT0Y,
 };
 
 /* Keys the fusion uinput device advertises.  The MCU set plus what external
@@ -270,7 +270,7 @@ void fusion_axis_sources(const struct fusion_absinfo *info,
     if (!out)
         return;
     for (int i = 0; i < FUSION_AXIS_COUNT; i++)
-        out[i] = 0;
+        out[i] = FUSION_AXIS_NONE;
     if (!info)
         return;
 
@@ -298,7 +298,9 @@ void fusion_axis_sources(const struct fusion_absinfo *info,
     trigger_gas = info[ABS_GAS].present;
     z_is_trigger = false;
     if (!trigger_brake && !trigger_gas && info[ABS_Z].present &&
-        info[ABS_Z].minimum >= 0 && info[ABS_Z].maximum <= 255) {
+        info[ABS_Z].minimum >= 0 &&
+        (info[ABS_Z].maximum <= 255 ||
+         (info[ABS_RX].present && info[ABS_RY].present))) {
         z_is_trigger = true;
         out[FUSION_AXIS_L2] = ABS_Z;
         trigger_brake = true;
@@ -758,12 +760,18 @@ static bool axis_is_trigger(int slot)
  * device construction uses, so a pad is rescaled to exactly what we report. */
 static void axis_target_range(int slot, int *minimum, int *maximum)
 {
-    if (slot < 0 || slot >= FUSION_AXIS_COUNT) {
-        *minimum = -32768;
-        *maximum = 32767;
+    if (axis_is_trigger(slot)) {
+        *minimum = 0;
+        *maximum = 255;
         return;
     }
-    uinput_dev_axis_range(fusion_axis_codes[slot], minimum, maximum);
+    if (slot == FUSION_AXIS_HATX || slot == FUSION_AXIS_HATY) {
+        *minimum = -1;
+        *maximum = 1;
+        return;
+    }
+    *minimum = -32768;
+    *maximum = 32767;
 }
 
 static int scale_linear(int value, int src_min, int src_max, int dst_min,
@@ -976,6 +984,8 @@ void fusion_clear_pads(struct fusion_state *fs)
         fs->pads[i].present = false;
     }
     fs->pad_count = 0;
+    fs->l2_digital = false;
+    fs->r2_digital = false;
 }
 
 /* --- merge --------------------------------------------------------------- */
@@ -1102,6 +1112,44 @@ static void merge_state(const struct fusion_state *fs, uint32_t *keys,
     }
 }
 
+static void apply_trigger_mode(struct fusion_state *fs, uint32_t *keys, int *abs)
+{
+    bool raw_l2 = (keys[BTN_TL2 / 32] >> (BTN_TL2 % 32)) & 1;
+    bool raw_r2 = (keys[BTN_TR2 / 32] >> (BTN_TR2 % 32)) & 1;
+    bool dig_l2;
+    bool dig_r2;
+
+    if (raw_l2 && abs[FUSION_AXIS_L2] == 0)
+        abs[FUSION_AXIS_L2] = 255;
+    if (raw_r2 && abs[FUSION_AXIS_R2] == 0)
+        abs[FUSION_AXIS_R2] = 255;
+
+    fs->l2_digital = trigger_digital_hysteresis(abs[FUSION_AXIS_L2],
+                                                fs->l2_digital);
+    fs->r2_digital = trigger_digital_hysteresis(abs[FUSION_AXIS_R2],
+                                                fs->r2_digital);
+    dig_l2 = raw_l2 || fs->l2_digital;
+    dig_r2 = raw_r2 || fs->r2_digital;
+
+    if (fs->trigger_mode == TRIGGER_MODE_ANALOG) {
+        keys[BTN_TL2 / 32] &= ~(1u << (BTN_TL2 % 32));
+        keys[BTN_TR2 / 32] &= ~(1u << (BTN_TR2 % 32));
+    } else {
+        if (dig_l2)
+            keys[BTN_TL2 / 32] |= 1u << (BTN_TL2 % 32);
+        else
+            keys[BTN_TL2 / 32] &= ~(1u << (BTN_TL2 % 32));
+        if (dig_r2)
+            keys[BTN_TR2 / 32] |= 1u << (BTN_TR2 % 32);
+        else
+            keys[BTN_TR2 / 32] &= ~(1u << (BTN_TR2 % 32));
+        if (fs->trigger_mode == TRIGGER_MODE_DIGITAL) {
+            abs[FUSION_AXIS_L2] = 0;
+            abs[FUSION_AXIS_R2] = 0;
+        }
+    }
+}
+
 int fusion_flush(struct fusion_state *fs, session_emit_fn emit, void *ctx)
 {
     uint32_t keys[FUSION_KEY_WORDS];
@@ -1111,6 +1159,7 @@ int fusion_flush(struct fusion_state *fs, session_emit_fn emit, void *ctx)
     if (!fs || !emit)
         return 0;
     merge_state(fs, keys, abs);
+    apply_trigger_mode(fs, keys, abs);
 
     for (int w = 0; w < FUSION_KEY_WORDS; w++) {
         uint32_t diff = keys[w] ^ fs->reported_keys[w];
@@ -1150,6 +1199,16 @@ void fusion_reset_reported(struct fusion_state *fs)
     if (!fs)
         return;
     memset(fs->reported_keys, 0, sizeof(fs->reported_keys));
+    fs->l2_digital = false;
+    fs->r2_digital = false;
+    fusion_refresh(fs);
+}
+
+void fusion_set_trigger_mode(struct fusion_state *fs, enum trigger_mode mode)
+{
+    if (!fs || fs->trigger_mode == mode)
+        return;
+    fs->trigger_mode = mode;
     fusion_refresh(fs);
 }
 
@@ -1157,6 +1216,8 @@ int fusion_release(struct fusion_state *fs, session_emit_fn emit, void *ctx)
 {
     if (!fs || !emit)
         return 0;
+    fs->l2_digital = false;
+    fs->r2_digital = false;
     return session_release_bits(fs->reported_keys, FUSION_KEY_WORDS,
                                 fs->reported_abs, fusion_axis_codes,
                                 FUSION_AXIS_COUNT, emit, ctx);

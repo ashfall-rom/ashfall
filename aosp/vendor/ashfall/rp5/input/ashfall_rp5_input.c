@@ -157,8 +157,8 @@ static const uint16_t mcu_keymap[16] = {
 #endif
 
 static const uint16_t mcu_key_caps[] = {
-    BTN_TL, BTN_TR, BTN_SELECT, BTN_START, BTN_THUMBL, BTN_THUMBR,
-    BTN_X,  BTN_Y,  BTN_A,      BTN_B,     BTN_MODE,
+    BTN_TL, BTN_TR, BTN_TL2, BTN_TR2, BTN_SELECT, BTN_START, BTN_THUMBL,
+    BTN_THUMBR, BTN_X, BTN_Y, BTN_A, BTN_B, BTN_MODE,
 };
 
 /* Payload bits for the D-pad, matching the key table above. */
@@ -271,6 +271,11 @@ struct daemon {
     uint16_t prev_keys;
     uint16_t mcu_raw_keys; /* latest MCU physical key mask */
     struct syskey_state syskey; /* Home/Back short & long remap state */
+    struct trigger_mode_state trigger_mode;
+    bool mcu_l2_digital;
+    bool mcu_r2_digital;
+    bool prev_l2_btn;
+    bool prev_r2_btn;
     int prev_axes[AXIS_COUNT];
     int good_frames;
 
@@ -387,6 +392,7 @@ static const struct uinput_dev_ops uinput_ops = {
 static int create_uinput(struct daemon *d, bool fusion_on)
 {
     struct uinput_dev_spec spec;
+    struct input_absinfo fusion_absinfo[FUSION_AXIS_COUNT];
     bool rumble = false;
     int fd;
 
@@ -399,13 +405,21 @@ static int create_uinput(struct daemon *d, bool fusion_on)
     if (fusion_on) {
         spec.keys = fusion_key_caps;
         spec.key_count = fusion_key_cap_count;
+        spec.axes = fusion_axis_codes;
+        spec.axis_count = FUSION_AXIS_COUNT;
+        memset(fusion_absinfo, 0, sizeof(fusion_absinfo));
+        for (int i = 0; i < FUSION_AXIS_COUNT; i++) {
+            fusion_slot_axis_range(i, &fusion_absinfo[i].minimum,
+                                   &fusion_absinfo[i].maximum);
+        }
+        spec.absinfo = fusion_absinfo;
         spec.rumble = true;
     } else {
         spec.keys = mcu_key_caps;
         spec.key_count = (int)ARRAY_SIZE(mcu_key_caps);
+        spec.axes = axis_codes;
+        spec.axis_count = (int)ARRAY_SIZE(axis_codes);
     }
-    spec.axes = axis_codes;
-    spec.axis_count = (int)ARRAY_SIZE(axis_codes);
 
     fd = uinput_dev_create(&uinput_ops, &spec, &rumble);
     d->rumble = rumble;
@@ -1365,7 +1379,7 @@ static void pad_scan(struct daemon *d)
             for (int axis = 0; axis < FUSION_AXIS_COUNT; axis++) {
                 uint16_t code = probe.axis_src[axis];
 
-                if (code == 0 || code > ABS_MAX)
+                if (code > ABS_MAX)
                     continue;
                 handle->axis_slot[code] = axis;
                 /* Rescale pads that do not speak the uinput range (-127..127
@@ -1426,7 +1440,7 @@ static void pad_scan(struct daemon *d)
         for (int axis = 0; axis < FUSION_AXIS_COUNT; axis++) {
             uint16_t code = probe.axis_src[axis];
 
-            if (code == 0 || code > ABS_MAX)
+            if (code > ABS_MAX)
                 continue;
             handle->axis_slot[code] = axis;
         }
@@ -1719,14 +1733,31 @@ static void decode_status(const uint8_t *data, size_t len,
 static void mcu_release(struct daemon *d)
 {
     session_state st;
+    int released;
 
     st.keys = d->prev_keys;
     st.axis_count = AXIS_COUNT;
     for (int i = 0; i < AXIS_COUNT; i++)
         st.axes[i] = d->prev_axes[i];
-    if (session_release(&st, mcu_keymap, axis_codes, sink_emit, d) > 0)
+    released = session_release(&st, mcu_keymap, axis_codes, sink_emit, d);
+    if ((d->prev_l2_btn || d->prev_r2_btn) && d->uinput_fd >= 0) {
+        if (d->prev_l2_btn) {
+            emit_event(d->uinput_fd, EV_KEY, BTN_TL2, 0);
+            released++;
+        }
+        if (d->prev_r2_btn) {
+            emit_event(d->uinput_fd, EV_KEY, BTN_TR2, 0);
+            released++;
+        }
+        emit_sync(d->uinput_fd);
+    }
+    if (released > 0)
         ah_logf(AH_LOG_INFO, "released input held across an MCU session loss");
     d->prev_keys = st.keys;
+    d->prev_l2_btn = false;
+    d->prev_r2_btn = false;
+    d->mcu_l2_digital = false;
+    d->mcu_r2_digital = false;
     for (int i = 0; i < AXIS_COUNT; i++)
         d->prev_axes[i] = st.axes[i];
 }
@@ -1909,6 +1940,35 @@ static void handle_status(struct daemon *d, const uint8_t *data, size_t len)
         return;
     }
 
+    {
+        bool l2_btn = false;
+        bool r2_btn = false;
+
+        d->mcu_l2_digital = trigger_digital_hysteresis(pad_axes[AXIS_L2],
+                                                       d->mcu_l2_digital);
+        d->mcu_r2_digital = trigger_digital_hysteresis(pad_axes[AXIS_R2],
+                                                       d->mcu_r2_digital);
+        if (d->trigger_mode.mode == TRIGGER_MODE_DIGITAL ||
+            d->trigger_mode.mode == TRIGGER_MODE_BOTH) {
+            l2_btn = d->mcu_l2_digital;
+            r2_btn = d->mcu_r2_digital;
+        }
+        if (d->trigger_mode.mode == TRIGGER_MODE_DIGITAL) {
+            pad_axes[AXIS_L2] = 0;
+            pad_axes[AXIS_R2] = 0;
+        }
+        if (l2_btn != d->prev_l2_btn) {
+            emit_event(d->uinput_fd, EV_KEY, BTN_TL2, l2_btn ? 1 : 0);
+            d->prev_l2_btn = l2_btn;
+            changed = 1;
+        }
+        if (r2_btn != d->prev_r2_btn) {
+            emit_event(d->uinput_fd, EV_KEY, BTN_TR2, r2_btn ? 1 : 0);
+            d->prev_r2_btn = r2_btn;
+            changed = 1;
+        }
+    }
+
     if (pad_keys != d->prev_keys) {
         uint16_t key_changes = (uint16_t)(pad_keys ^ d->prev_keys);
 
@@ -2085,6 +2145,10 @@ static void apply_fusion_mode(struct daemon *d, bool on)
     d->fusion_device = on;
     effects_reset(d);
     d->prev_keys = 0;
+    d->prev_l2_btn = false;
+    d->prev_r2_btn = false;
+    d->mcu_l2_digital = false;
+    d->mcu_r2_digital = false;
     for (int i = 0; i < AXIS_COUNT; i++)
         d->prev_axes[i] = INT_MIN;
     fusion_reset_reported(&d->fusion);
@@ -2145,6 +2209,10 @@ static void sync_grab(struct daemon *d)
         ah_logf(AH_LOG_INFO, "GRAB ON: uinput output suppressed");
     } else {
         d->prev_keys = 0;
+        d->prev_l2_btn = false;
+        d->prev_r2_btn = false;
+        d->mcu_l2_digital = false;
+        d->mcu_r2_digital = false;
         for (int i = 0; i < AXIS_COUNT; i++)
             d->prev_axes[i] = INT_MIN;
         fusion_reset_reported(&d->fusion);
@@ -2332,6 +2400,10 @@ static void uinput_retry(struct daemon *d)
     effects_reset(d);
     fusion_reset_reported(&d->fusion);
     d->prev_keys = 0;
+    d->prev_l2_btn = false;
+    d->prev_r2_btn = false;
+    d->mcu_l2_digital = false;
+    d->mcu_r2_digital = false;
     for (int i = 0; i < AXIS_COUNT; i++)
         d->prev_axes[i] = INT_MIN;
     if (d->own_fd >= 0) {
@@ -2428,6 +2500,44 @@ static void daemon_tick(struct daemon *d)
         deadzones_read(&d->ctx.dz);
         retry_calibration(&d->ctx, &d->cal_retries, &d->last_cal_ms);
         fusion_settings_read(&d->fusion);
+        if (trigger_mode_read(&d->trigger_mode)) {
+            fusion_set_trigger_mode(&d->fusion, d->trigger_mode.mode);
+            if (d->fusion_device && d->uinput_fd >= 0 && !d->grabbed) {
+                fusion_flush(&d->fusion, sink_emit, d);
+            } else if (!d->fusion_device && d->uinput_fd >= 0 && !d->grabbed) {
+                bool changed = false;
+
+                if (d->trigger_mode.mode == TRIGGER_MODE_ANALOG) {
+                    if (d->prev_l2_btn) {
+                        emit_event(d->uinput_fd, EV_KEY, BTN_TL2, 0);
+                        d->prev_l2_btn = false;
+                        changed = true;
+                    }
+                    if (d->prev_r2_btn) {
+                        emit_event(d->uinput_fd, EV_KEY, BTN_TR2, 0);
+                        d->prev_r2_btn = false;
+                        changed = true;
+                    }
+                } else if (d->trigger_mode.mode == TRIGGER_MODE_DIGITAL) {
+                    if (d->prev_axes[AXIS_L2] != 0 &&
+                        d->prev_axes[AXIS_L2] != INT_MIN) {
+                        emit_event(d->uinput_fd, EV_ABS, axis_codes[AXIS_L2], 0);
+                        d->prev_axes[AXIS_L2] = 0;
+                        changed = true;
+                    }
+                    if (d->prev_axes[AXIS_R2] != 0 &&
+                        d->prev_axes[AXIS_R2] != INT_MIN) {
+                        emit_event(d->uinput_fd, EV_ABS, axis_codes[AXIS_R2], 0);
+                        d->prev_axes[AXIS_R2] = 0;
+                        changed = true;
+                    }
+                }
+                if (changed)
+                    emit_sync(d->uinput_fd);
+            }
+            ah_logf(AH_LOG_INFO, "trigger_mode: %s",
+                    trigger_mode_name(d->trigger_mode.mode));
+        }
         syskey_read_props(&d->syskey, syskey_emit, d);
         if (pointer_switch_read(&d->pointer)) {
             apply_pointer_switch(d);
@@ -2549,6 +2659,9 @@ int main(void)
 
     fusion_defaults(&d.fusion);
     fusion_settings_read(&d.fusion);
+    trigger_mode_defaults(&d.trigger_mode);
+    trigger_mode_read(&d.trigger_mode);
+    fusion_set_trigger_mode(&d.fusion, d.trigger_mode.mode);
     d.ctx.fusion = &d.fusion;
 
     syskey_defaults(&d.syskey);

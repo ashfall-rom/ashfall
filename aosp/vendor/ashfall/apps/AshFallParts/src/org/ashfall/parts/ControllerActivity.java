@@ -84,6 +84,7 @@ public class ControllerActivity extends PartsActivity {
         private MainSwitchPreference mFusionSwitch;
         private PreferenceCategory mFusionPads;
         private Preference mFusionState;
+        private Preference mTriggerMode;
         private Preference mActionHomeShort;
         private Preference mActionHomeLong;
         private Preference mActionBackShort;
@@ -143,6 +144,8 @@ public class ControllerActivity extends PartsActivity {
                 return true;
             });
             tools.addPreference(reset);
+
+            buildTriggersCategory(screen);
 
             final PreferenceCategory deadzones = new PreferenceCategory(requireContext());
             deadzones.setTitle(R.string.controller_deadzone_category);
@@ -274,6 +277,7 @@ public class ControllerActivity extends PartsActivity {
             super.onResume();
             mResumed = true;
             refreshCalibration();
+            refreshTriggerMode();
             mHandler.removeCallbacks(mFusionTick);
             mHandler.post(mFusionTick);
         }
@@ -538,6 +542,78 @@ public class ControllerActivity extends PartsActivity {
                     refreshCalibration();
                 });
             }, "ashfall-cal-reset").start();
+        }
+
+        // ---- L2/R2 trigger behavior (analog / digital / both) --------------
+
+        private static final String[] TRIGGER_MODES = {
+                Pad.TRIGGER_ANALOG, Pad.TRIGGER_DIGITAL, Pad.TRIGGER_BOTH,
+        };
+
+        private static final int[] TRIGGER_MODE_LABELS = {
+                R.string.controller_trigger_mode_analog,
+                R.string.controller_trigger_mode_digital,
+                R.string.controller_trigger_mode_both,
+        };
+
+        private static final int[] TRIGGER_MODE_SUMMARIES = {
+                R.string.controller_trigger_mode_analog_summary,
+                R.string.controller_trigger_mode_digital_summary,
+                R.string.controller_trigger_mode_both_summary,
+        };
+
+        private void buildTriggersCategory(PreferenceScreen screen) {
+            final PreferenceCategory triggers = new PreferenceCategory(requireContext());
+            triggers.setTitle(R.string.controller_triggers_category);
+            screen.addPreference(triggers);
+
+            mTriggerMode = new Preference(requireContext());
+            mTriggerMode.setKey("controller_trigger_mode");
+            mTriggerMode.setTitle(R.string.controller_trigger_mode_title);
+            mTriggerMode.setIconSpaceReserved(false);
+            mTriggerMode.setOnPreferenceClickListener(preference -> {
+                showTriggerModeDialog();
+                return true;
+            });
+            triggers.addPreference(mTriggerMode);
+            refreshTriggerMode();
+        }
+
+        private void refreshTriggerMode() {
+            if (mTriggerMode == null) {
+                return;
+            }
+            final String mode = Pad.triggerMode();
+            int index = 0;
+            for (int i = 0; i < TRIGGER_MODES.length; i++) {
+                if (TRIGGER_MODES[i].equals(mode)) {
+                    index = i;
+                    break;
+                }
+            }
+            mTriggerMode.setSummary(TRIGGER_MODE_SUMMARIES[index]);
+        }
+
+        private void showTriggerModeDialog() {
+            final String current = Pad.triggerMode();
+            final CharSequence[] labels = new CharSequence[TRIGGER_MODES.length];
+            int checked = 0;
+            for (int i = 0; i < TRIGGER_MODES.length; i++) {
+                labels[i] = getString(TRIGGER_MODE_LABELS[i]);
+                if (TRIGGER_MODES[i].equals(current)) {
+                    checked = i;
+                }
+            }
+            final AlertDialog dialog = new AlertDialog.Builder(requireContext())
+                    .setTitle(R.string.controller_trigger_mode_title)
+                    .setSingleChoiceItems(labels, checked, (d, which) -> {
+                        d.dismiss();
+                        Pad.setTriggerMode(TRIGGER_MODES[which]);
+                        refreshTriggerMode();
+                    })
+                    .setNegativeButton(R.string.cancel, null)
+                    .create();
+            showClippedListDialog(dialog);
         }
 
         // ---- Action button remapping --------------------------------------
