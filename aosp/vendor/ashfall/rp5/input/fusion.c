@@ -270,7 +270,7 @@ void fusion_axis_sources(const struct fusion_absinfo *info,
     if (!out)
         return;
     for (int i = 0; i < FUSION_AXIS_COUNT; i++)
-        out[i] = 0;
+        out[i] = FUSION_AXIS_NONE;
     if (!info)
         return;
 

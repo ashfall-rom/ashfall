@@ -62,7 +62,7 @@ int shadow_axis_slot(const struct shadow_source *src, uint16_t code)
     if (!src || !src->axis_src)
         return -1;
     for (int slot = 0; slot < FUSION_AXIS_COUNT; slot++) {
-        if (src->axis_src[slot] == code)
+        if (src->axis_src[slot] <= ABS_MAX && src->axis_src[slot] == code)
             return slot;
     }
     return -1;

@@ -1379,7 +1379,7 @@ static void pad_scan(struct daemon *d)
             for (int axis = 0; axis < FUSION_AXIS_COUNT; axis++) {
                 uint16_t code = probe.axis_src[axis];
 
-                if (code == 0 || code > ABS_MAX)
+                if (code > ABS_MAX)
                     continue;
                 handle->axis_slot[code] = axis;
                 /* Rescale pads that do not speak the uinput range (-127..127
@@ -1440,7 +1440,7 @@ static void pad_scan(struct daemon *d)
         for (int axis = 0; axis < FUSION_AXIS_COUNT; axis++) {
             uint16_t code = probe.axis_src[axis];
 
-            if (code == 0 || code > ABS_MAX)
+            if (code > ABS_MAX)
                 continue;
             handle->axis_slot[code] = axis;
         }

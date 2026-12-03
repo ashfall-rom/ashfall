@@ -900,15 +900,25 @@ static void test_fusion_axis_sources(void)
     CHECK_EQ(src[FUSION_AXIS_RX], ABS_RX);
     CHECK_EQ(src[FUSION_AXIS_RY], ABS_RY);
 
-    /* A pad with neither triggers nor a right stick classified as one. */
+    /* A pad with neither triggers nor a right stick classified as one.
+     * ABS_X == 0 must still map to LX, never collide with unassigned slots. */
     memset(info, 0, sizeof(info));
     info[ABS_X].present = true;
     info[ABS_Y].present = true;
     fusion_axis_sources(info, src);
-    CHECK_EQ(src[FUSION_AXIS_L2], 0);
-    CHECK_EQ(src[FUSION_AXIS_R2], 0);
-    CHECK_EQ(src[FUSION_AXIS_RX], 0);
-    CHECK_EQ(src[FUSION_AXIS_RY], 0);
+    CHECK_EQ(src[FUSION_AXIS_LX], ABS_X);
+    CHECK_EQ(src[FUSION_AXIS_LY], ABS_Y);
+    CHECK_EQ(src[FUSION_AXIS_L2], FUSION_AXIS_NONE);
+    CHECK_EQ(src[FUSION_AXIS_R2], FUSION_AXIS_NONE);
+    CHECK_EQ(src[FUSION_AXIS_RX], FUSION_AXIS_NONE);
+    CHECK_EQ(src[FUSION_AXIS_RY], FUSION_AXIS_NONE);
+    {
+        struct shadow_source minimal = { .axis_src = src };
+
+        CHECK_EQ(shadow_axis_slot(&minimal, ABS_X), FUSION_AXIS_LX);
+        CHECK_EQ(shadow_axis_slot(&minimal, ABS_Y), FUSION_AXIS_LY);
+        CHECK_EQ(shadow_axis_slot(&minimal, ABS_Z), -1);
+    }
 }
 
 static void test_fusion_button_union(void)
@@ -2825,6 +2835,7 @@ static void test_shadow_spec_hid(void)
     bool rumble = false;
 
     shadow_fix_hid(&fix);
+    CHECK_EQ(shadow_axis_slot(&fix.src, ABS_X), FUSION_AXIS_LX);
     CHECK_EQ(shadow_axis_slot(&fix.src, ABS_Z), FUSION_AXIS_L2);
     CHECK_EQ(shadow_axis_slot(&fix.src, ABS_RX), FUSION_AXIS_RX);
     CHECK_EQ(shadow_axis_slot(&fix.src, ABS_BRAKE), -1);
