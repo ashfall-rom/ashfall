@@ -126,7 +126,7 @@ allow ashfall_hwd ashfall_walt_proc:file rw_file_perms;
 type ashfall_swap_file, file_type;
 
 allow ashfall_hwd ashfall_swap_file:dir { create rw_dir_perms };
-allow ashfall_hwd ashfall_swap_file:file { create rw_file_perms };
+allow ashfall_hwd ashfall_swap_file:file { create unlink rw_file_perms };
 allow ashfall_hwd self:capability sys_admin;
 
 # ashfall.status.mem.swap_* come from /proc/meminfo (SwapTotal/SwapFree).  The
