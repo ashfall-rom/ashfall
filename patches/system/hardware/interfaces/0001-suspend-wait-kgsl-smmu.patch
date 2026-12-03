@@ -1,0 +1,256 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: T3Code <t3code-bot@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 16:39:11 +0100
+Subject: [PATCH] suspend: wait for 3da0000.kgsl-smmu runtime suspend before
+ mem suspend
+
+On SM8250 (RP5 stock GKI kernel + msm_kgsl), 3da0000.kgsl-smmu boots with
+dev->power.usage_count == -1. Because of that underflow:
+1. If SystemSuspend writes "mem" to /sys/power/state inside the 20 ms
+   autosuspend window after a GPU frame, dpm_suspend() force-suspends the
+   SMMU from RPM_ACTIVE and dpm_resume() leaves it stuck in RPM_ACTIVE
+   holding gpu_cx_gdsc without arming autosuspend.
+2. Even outside suspend, if pm_runtime_get_sync() overlaps with pending
+   RPM_REQ_AUTOSUSPEND work, pm_runtime_put_autosuspend() drops
+   usage_count 0 -> -1 and cancels autosuspend until two concurrent callers
+   overlap +1 -> 0.
+
+Wait for 3da0000.kgsl-smmu/power/runtime_status to reach "suspended" before
+entering /sys/power/state, trigger two concurrent CPU-only
+IOCTL_KGSL_GPUOBJ_ALLOC/FREE calls if it stays active past 75 ms to
+unstick usage_count == -1, defer rather than suspend while active, and
+re-check right before writing /sys/power/state. No-op when the sysfs node
+is absent.
+
+Change-Id: Iccb618bc8ebe22d25433515cc123181c83a51477
+---
+ suspend/aidl/default/SystemSuspend.cpp | 155 +++++++++++++++++++++++++
+ suspend/aidl/default/SystemSuspend.h   |   7 ++
+ 2 files changed, 162 insertions(+)
+
+diff --git a/suspend/aidl/default/SystemSuspend.cpp b/suspend/aidl/default/SystemSuspend.cpp
+index 5e16eba..4a3e0d4 100644
+--- a/suspend/aidl/default/SystemSuspend.cpp
++++ b/suspend/aidl/default/SystemSuspend.cpp
+@@ -31,10 +31,14 @@
+ #include <android/system/suspend/internal/ISuspendControlServiceInternal.h>
+ #include <binder/Trace.h>
+ #include <fcntl.h>
++#include <linux/ioctl.h>
++#include <linux/types.h>
+ #include <suspend_service_flags.h>
++#include <sys/ioctl.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ 
++#include <atomic>
+ #include <chrono>
+ #include <cstdlib>
+ #include <string>
+@@ -77,6 +81,8 @@ static constexpr char kSysPowerWakeUnlock[] = "/sys/power/wake_unlock";
+ static constexpr char kUnknownWakeup[] = "unknown";
+ static constexpr char kUserspaceAbort[] = "userspace-abort";
+ static constexpr char kSysModuleSuspendPmFsAbort[] = "/sys/module/suspend/parameters/pm_fs_abort";
++static constexpr char kSysKgslSmmuRuntimeStatus[] =
++    "/sys/devices/platform/soc/3da0000.kgsl-smmu/power/runtime_status";
+ // This is used to disable autosuspend when zygote is restarted
+ // it allows the system to make progress before autosuspend is kicked
+ // NOTE: If the name of this wakelock is changed then also update the name
+@@ -389,6 +395,13 @@ void SystemSuspend::initAutosuspendLocked() {
+                 });
+ 
+                 if (!mAutosuspendEnabled) continue;
++
++                if (!waitForKgslSmmuSuspendedLocked(autosuspendLock)) {
++                    // Interrupted by !mAutosuspendEnabled or mSuspendCounter > 0, or SMMU is still
++                    // active (defer suspend rather than trapping dpm_resume in RPM_ACTIVE).
++                    continue;
++                }
++
+                 autosuspendLock.unlock();
+             }
+ 
+@@ -410,6 +423,13 @@ void SystemSuspend::initAutosuspendLocked() {
+                     continue;
+                 }
+ 
++                // Re-check that the KGSL SMMU did not wake back up while checking client liveness
++                // before entering /sys/power/state (otherwise dpm_resume leaves it RPM_ACTIVE with
++                // usage_count == -1 and blocks CX GDSC collapse).
++                if (!isKgslSmmuSuspended()) {
++                    continue;
++                }
++
+                 // The mutex is locked and *MUST* remain locked until we write to /sys/power/state.
+                 // Otherwise, a WakeLock might be acquired after we check mSuspendCounter and before
+                 // we write to /sys/power/state.
+@@ -452,6 +472,141 @@ void SystemSuspend::initAutosuspendLocked() {
+     LOG(INFO) << "automatic system suspend enabled";
+ }
+ 
++void SystemSuspend::ensureKgslSmmuStatusFd() {
++    if (mKgslSmmuOpenAttempted) {
++        return;
++    }
++    mKgslSmmuOpenAttempted = true;
++    mKgslSmmuStatusFd.reset(
++        TEMP_FAILURE_RETRY(open(kSysKgslSmmuRuntimeStatus, O_CLOEXEC | O_RDONLY)));
++    if (mKgslSmmuStatusFd < 0 && errno != ENOENT) {
++        PLOG(WARNING) << "error opening " << kSysKgslSmmuRuntimeStatus;
++    }
++}
++
++bool SystemSuspend::isKgslSmmuSuspended() const {
++    if (mKgslSmmuStatusFd < 0) {
++        return true;
++    }
++    char buf[32];
++    ssize_t n = TEMP_FAILURE_RETRY(pread(mKgslSmmuStatusFd.get(), buf, sizeof(buf) - 1, 0));
++    if (n <= 0) {
++        return true;
++    }
++    buf[n] = '\0';
++    return ::android::base::Trim(std::string_view(buf, static_cast<size_t>(n))) == "suspended";
++}
++
++void SystemSuspend::unstickKgslSmmu() {
++    // Minimal KGSL ioctl definitions to overlap two CPU-only SMMU map/unmap operations without
++    // powering up the GPU, raising 3da0000.kgsl-smmu usage_count from -1..0 to +1->0 so
++    // pm_runtime_put_autosuspend arms rpm_idle() again.
++    constexpr uint8_t kKgslIocType = 0x09;
++    struct KgslGpuobjAlloc {
++        __u64 size;
++        __u64 flags;
++        __u64 va_len;
++        __u64 mmapsize;
++        unsigned int id;
++        unsigned int metadata_len;
++        __u64 metadata;
++    };
++    struct KgslGpuobjFree {
++        __u64 flags;
++        __u64 priv;
++        unsigned int id;
++        unsigned int type;
++        unsigned int len;
++    };
++    constexpr unsigned long kIoctlGpuobjAlloc = _IOWR(kKgslIocType, 0x45, KgslGpuobjAlloc);
++    constexpr unsigned long kIoctlGpuobjFree = _IOW(kKgslIocType, 0x46, KgslGpuobjFree);
++
++    std::atomic<int> ready{0};
++    auto worker = [&ready]() {
++        unique_fd fd{TEMP_FAILURE_RETRY(open("/dev/kgsl-3d0", O_RDWR | O_CLOEXEC))};
++        ready.fetch_add(1, std::memory_order_acq_rel);
++        if (fd < 0) {
++            return;
++        }
++        while (ready.load(std::memory_order_acquire) < 2) {
++            std::this_thread::yield();
++        }
++        for (int i = 0; i < 32; i++) {
++            KgslGpuobjAlloc alloc{};
++            alloc.size = 4096;
++            if (ioctl(fd.get(), kIoctlGpuobjAlloc, &alloc) == 0) {
++                KgslGpuobjFree fr{};
++                fr.id = alloc.id;
++                ioctl(fd.get(), kIoctlGpuobjFree, &fr);
++            }
++        }
++    };
++
++    std::thread t1(worker);
++    std::thread t2(worker);
++    t1.join();
++    t2.join();
++}
++
++bool SystemSuspend::waitForKgslSmmuSuspendedLocked(std::unique_lock<std::mutex>& autosuspendLock) {
++    ensureKgslSmmuStatusFd();
++    if (isKgslSmmuSuspended()) {
++        return true;
++    }
++
++    constexpr auto kPollInterval = 15ms;
++    constexpr auto kUnstickAfter = 75ms;
++    constexpr auto kMaxWait = 250ms;
++    constexpr auto kDeferSleep = 50ms;
++    const auto start = std::chrono::steady_clock::now();
++    const auto unstickAt = start + kUnstickAfter;
++    const auto deadline = start + kMaxWait;
++    int polls = 0;
++    bool unstickAttempted = false;
++
++    while (!isKgslSmmuSuspended()) {
++        const auto now = std::chrono::steady_clock::now();
++        if (!unstickAttempted && now >= unstickAt) {
++            unstickAttempted = true;
++            LOG(INFO) << "kgsl-smmu still active after " << kUnstickAfter.count()
++                      << "ms; running concurrent kgsl-smmu unstick";
++            autosuspendLock.unlock();
++            unstickKgslSmmu();
++            autosuspendLock.lock();
++            if (!mAutosuspendEnabled || mSuspendCounter > 0) {
++                return false;
++            }
++            continue;
++        }
++        if (now >= deadline) {
++            LOG(WARNING) << "kgsl-smmu still active after " << kMaxWait.count()
++                         << "ms (" << polls << " polls); deferring suspend";
++            mAutosuspendCondVar.wait_for(
++                autosuspendLock, kDeferSleep,
++                [this]() REQUIRES(mAutosuspendLock) {
++                    return !mAutosuspendEnabled || mSuspendCounter > 0;
++                });
++            return false;
++        }
++        polls++;
++        mAutosuspendCondVar.wait_for(
++            autosuspendLock, kPollInterval,
++            [this]() REQUIRES(mAutosuspendLock) {
++                return !mAutosuspendEnabled || mSuspendCounter > 0;
++            });
++        if (!mAutosuspendEnabled || mSuspendCounter > 0) {
++            return false;
++        }
++    }
++
++    const auto waitedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
++                              std::chrono::steady_clock::now() - start)
++                              .count();
++    LOG(INFO) << "waited " << waitedMs << "ms (" << polls
++              << " polls, unstick=" << unstickAttempted << ") for kgsl-smmu to suspend";
++    return true;
++}
++
+ void SystemSuspend::logKernelWakeLockStats() {
+     [[clang::no_destroy]] static CachedProperty logStatsProp("suspend.debug.wakestats_log.enabled");
+     std::string prop(logStatsProp.Get(NULL));
+diff --git a/suspend/aidl/default/SystemSuspend.h b/suspend/aidl/default/SystemSuspend.h
+index a135279..f831733 100644
+--- a/suspend/aidl/default/SystemSuspend.h
++++ b/suspend/aidl/default/SystemSuspend.h
+@@ -126,6 +126,11 @@ class SystemSuspend : public RefBase {
+         EXCLUSIVE_LOCKS_REQUIRED(mAutosuspendClientTokensLock);
+     bool hasAliveAutosuspendTokenLocked() EXCLUSIVE_LOCKS_REQUIRED(mAutosuspendClientTokensLock);
+     void logKernelWakeLockStats();
++    void ensureKgslSmmuStatusFd();
++    bool isKgslSmmuSuspended() const;
++    static void unstickKgslSmmu();
++    bool waitForKgslSmmuSuspendedLocked(std::unique_lock<std::mutex>& autosuspendLock)
++        EXCLUSIVE_LOCKS_REQUIRED(mAutosuspendLock);
+ 
+     std::condition_variable mAutosuspendCondVar GUARDED_BY(mAutosuspendLock);
+     uint32_t mSuspendCounter GUARDED_BY(mAutosuspendLock);
+@@ -168,6 +173,8 @@ class SystemSuspend : public RefBase {
+     unique_fd mWakeLockFd;
+     unique_fd mWakeUnlockFd;
+     unique_fd mWakeupReasonsFd;
++    unique_fd mKgslSmmuStatusFd;
++    bool mKgslSmmuOpenAttempted = false;
+ 
+     // Histogram data for SuspendInfo
+     SuspendInfoHistogram mConsecutiveBadSuspendHist = std::vector<int64_t>{2, 4, 7, 11};
+-- 
+2.56.0
+

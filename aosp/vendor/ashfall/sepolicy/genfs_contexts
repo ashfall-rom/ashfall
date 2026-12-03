@@ -88,5 +88,9 @@ genfscon proc  /sys/walt/input_boost/input_boost_ms    u:object_r:ashfall_walt_p
 # a duplicate genfscon. file_contexts + ueventd coldboot restorecon relabels it.
 genfscon sysfs /devices/platform/soc/1d84000.ufshc/spm_lvl u:object_r:ashfall_power_sysfs:s0
 
+# Wait for KGSL SMMU runtime suspend before entering mem suspend so dpm_resume
+# does not trap 3da0000.kgsl-smmu in RPM_ACTIVE with usage_count == -1.
+genfscon sysfs /devices/platform/soc/3da0000.kgsl-smmu/power/runtime_status u:object_r:ashfall_kgsl_smmu_sysfs:s0
+
 # Memory (phase 6, #141): no entry.  The swapfile lives on /data
 # (file_contexts), and zram was removed in wave 3 (issue #156 item 7).

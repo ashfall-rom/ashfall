@@ -1,0 +1,7 @@
+# AshFall RP5: allow system_suspend (coredomain) to read the dedicated
+# runtime_status label of 3da0000.kgsl-smmu so it can avoid entering
+# /sys/power/state while the SMMU is RPM_ACTIVE (generic sysfs:file is
+# neverallowed to coredomains).
+type ashfall_kgsl_smmu_sysfs, fs_type, sysfs_type;
+allow system_suspend ashfall_kgsl_smmu_sysfs:file r_file_perms;
+allow system_suspend gpu_device:chr_file rw_file_perms;
