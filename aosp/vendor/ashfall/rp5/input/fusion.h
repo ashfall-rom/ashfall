@@ -28,6 +28,7 @@
 #ifndef ASHFALL_FUSION_H
 #define ASHFALL_FUSION_H
 
+#include "mapping.h"
 #include "session.h"
 
 #include <stdbool.h>
@@ -149,6 +150,10 @@ struct fusion_state {
     char enabled_text[8];
     char layouts_text[512];
     char remap_text[512];
+
+    enum trigger_mode trigger_mode;
+    bool l2_digital;
+    bool r2_digital;
 };
 
 /* absinfo read from the pad, indexed by ABS code. */
@@ -298,6 +303,9 @@ void fusion_refresh(struct fusion_state *fs);
 /* The uinput device was (re)created: the kernel holds no state, so the next
  * flush must send every held key and every axis. */
 void fusion_reset_reported(struct fusion_state *fs);
+
+/* Set L2/R2 trigger behavior (analog, digital, both) and mark axes dirty. */
+void fusion_set_trigger_mode(struct fusion_state *fs, enum trigger_mode mode);
 
 /* Release everything still reported (fusion off / shutdown), reusing the
  * session.c release rules; the reported state is then clean and dirty-marked. */

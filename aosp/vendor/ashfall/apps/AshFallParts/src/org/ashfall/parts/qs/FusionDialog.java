@@ -92,6 +92,7 @@ public class FusionDialog extends Dialog {
     private Switch mPointerSwitch;
     private TextView mPointerSummary;
     private TextView mState;
+    private RadioGroup mTriggerGroup;
     private LinearLayout mPads;
     private boolean mUpdating;
     private volatile boolean mFetching;
@@ -112,6 +113,7 @@ public class FusionDialog extends Dialog {
 
         mSwitch = findViewById(R.id.fusion_qs_switch);
         mState = findViewById(R.id.fusion_qs_state);
+        mTriggerGroup = findViewById(R.id.fusion_qs_trigger_mode);
         mPads = findViewById(R.id.fusion_qs_pads);
         mPointerSwitch = findViewById(R.id.fusion_qs_pointer_switch);
         mPointerSummary = findViewById(R.id.fusion_qs_pointer_summary);
@@ -159,7 +161,28 @@ public class FusionDialog extends Dialog {
             updatePointer();
         });
 
+        if (mTriggerGroup != null) {
+            mTriggerGroup.setOnCheckedChangeListener((group, checkedId) -> {
+                if (mUpdating) {
+                    return;
+                }
+                final String mode;
+                if (checkedId == R.id.fusion_qs_trigger_digital) {
+                    mode = Pad.TRIGGER_DIGITAL;
+                } else if (checkedId == R.id.fusion_qs_trigger_both) {
+                    mode = Pad.TRIGGER_BOTH;
+                } else {
+                    mode = Pad.TRIGGER_ANALOG;
+                }
+                Pad.setTriggerMode(mode);
+                if (mListener != null) {
+                    mListener.onChanged();
+                }
+            });
+        }
+
         updateState(FusionClient.cache());
+        updateTriggerMode();
         rebuild(FusionClient.cache());
         updatePointer();
         fitWindow();
@@ -268,6 +291,7 @@ public class FusionDialog extends Dialog {
                     return;
                 }
                 updateState(status);
+                updateTriggerMode();
                 rebuild(status);
                 updatePointer();
             });
@@ -285,6 +309,30 @@ public class FusionDialog extends Dialog {
             mUpdating = false;
         }
         mState.setText(FusionClient.stateText(getContext(), status));
+    }
+
+    private void updateTriggerMode() {
+        if (mTriggerGroup == null) {
+            return;
+        }
+        final String mode = Pad.triggerMode();
+        final int targetId;
+        if (Pad.TRIGGER_DIGITAL.equals(mode)) {
+            targetId = R.id.fusion_qs_trigger_digital;
+        } else if (Pad.TRIGGER_BOTH.equals(mode)) {
+            targetId = R.id.fusion_qs_trigger_both;
+        } else {
+            targetId = R.id.fusion_qs_trigger_analog;
+        }
+        if (mTriggerGroup.getCheckedRadioButtonId() == targetId) {
+            return;
+        }
+        mUpdating = true;
+        try {
+            mTriggerGroup.check(targetId);
+        } finally {
+            mUpdating = false;
+        }
     }
 
     /**

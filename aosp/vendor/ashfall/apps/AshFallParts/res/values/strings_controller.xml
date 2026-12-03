@@ -45,4 +45,14 @@
     <string name="controller_tester_summary_v2">Test every button, stick and trigger</string>
     <string name="controller_grab_note">The tester takes every button, including Home and Back. Leave with Start + Select or Close.</string>
     <string name="controller_footer_v2">Applies to every app and emulator.</string>
+
+    <!-- L2/R2 trigger behavior (analog, digital, both). -->
+    <string name="controller_triggers_category">Triggers</string>
+    <string name="controller_trigger_mode_title">L2 / R2 trigger mode</string>
+    <string name="controller_trigger_mode_analog">Analog</string>
+    <string name="controller_trigger_mode_digital">Digital</string>
+    <string name="controller_trigger_mode_both">Both</string>
+    <string name="controller_trigger_mode_analog_summary">Analog — sends analog trigger values</string>
+    <string name="controller_trigger_mode_digital_summary">Digital — sends 0/1 button presses</string>
+    <string name="controller_trigger_mode_both_summary">Both — sends analog and 0/1 inputs together</string>
 </resources>

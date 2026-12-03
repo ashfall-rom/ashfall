@@ -7,6 +7,23 @@
 #ifndef ASHFALL_MAPPING_H
 #define ASHFALL_MAPPING_H
 
+#include <stdbool.h>
+
+enum trigger_mode {
+    TRIGGER_MODE_ANALOG = 0,
+    TRIGGER_MODE_DIGITAL,
+    TRIGGER_MODE_BOTH,
+};
+
+#define PROP_TRIGGER_MODE "persist.ashfall.pad.trigger_mode"
+#define TRIGGER_DIGITAL_ON 128
+#define TRIGGER_DIGITAL_OFF 96
+
+struct trigger_mode_state {
+    enum trigger_mode mode;
+    char prop_text[16];
+};
+
 struct deadzones {
     int inner_pct;   /* 0..30 of stick travel, radial */
     int outer_pct;   /* 0..20 cut at the rim, above maps to full */
@@ -38,5 +55,15 @@ void stick_apply_deadzone(int *x, int *y, int inner_pct, int outer_pct);
 
 /* Trigger deadzone on a 0..255 value. */
 int trigger_apply_deadzone(int value, int trigger_pct);
+
+/* L2/R2 trigger mode (analog, digital, both) from persist.ashfall.pad.trigger_mode. */
+void trigger_mode_defaults(struct trigger_mode_state *tm);
+const char *trigger_mode_name(enum trigger_mode mode);
+bool trigger_mode_parse(const char *text, enum trigger_mode *out);
+bool trigger_mode_observe(struct trigger_mode_state *tm, const char *text);
+bool trigger_mode_read(struct trigger_mode_state *tm);
+
+/* Hysteresis threshold for turning 0..255 analog trigger into 0/1 digital press. */
+bool trigger_digital_hysteresis(int value, bool was_down);
 
 #endif /* ASHFALL_MAPPING_H */

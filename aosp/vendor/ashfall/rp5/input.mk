@@ -7,3 +7,7 @@
 # from the stock system image; this daemon (source in rp5/input/) injects the
 # same data through /dev/uinput so it survives a GSI system replacement.
 PRODUCT_PACKAGES += ashfall-rp5-input
+
+PRODUCT_COPY_FILES += \
+    vendor/ashfall/rp5/input/configs/idc/AshFall_Fusion_Controller.idc:system/usr/idc/AshFall_Fusion_Controller.idc \
+    vendor/ashfall/rp5/input/configs/keylayout/AshFall_Fusion_Controller.kl:system/usr/keylayout/AshFall_Fusion_Controller.kl

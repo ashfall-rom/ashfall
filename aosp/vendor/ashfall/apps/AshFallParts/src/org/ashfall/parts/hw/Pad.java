@@ -33,6 +33,12 @@ public final class Pad {
     /** External-display gamepad pointer: 1 = on, anything else = off. */
     public static final String POINTER = "persist.ashfall.pad.pointer";
 
+    /** L2/R2 trigger behavior: analog, digital, or both. */
+    public static final String TRIGGER_MODE = "persist.ashfall.pad.trigger_mode";
+    public static final String TRIGGER_ANALOG = "analog";
+    public static final String TRIGGER_DIGITAL = "digital";
+    public static final String TRIGGER_BOTH = "both";
+
     /** Action button remapping (bottom Home & Back, short & long press). */
     public static final String BTN_HOME = "persist.ashfall.pad.btn_home";
     public static final String BTN_HOME_LONG = "persist.ashfall.pad.btn_home_long";
@@ -87,6 +93,24 @@ public final class Pad {
 
     public static void setPointer(boolean on) {
         Props.setInt(POINTER, on ? 1 : 0);
+    }
+
+    public static String sanitizeTriggerMode(String mode) {
+        if (TRIGGER_DIGITAL.equalsIgnoreCase(mode)) {
+            return TRIGGER_DIGITAL;
+        }
+        if (TRIGGER_BOTH.equalsIgnoreCase(mode)) {
+            return TRIGGER_BOTH;
+        }
+        return TRIGGER_ANALOG;
+    }
+
+    public static String triggerMode() {
+        return sanitizeTriggerMode(Props.get(TRIGGER_MODE, TRIGGER_ANALOG));
+    }
+
+    public static void setTriggerMode(String mode) {
+        Props.set(TRIGGER_MODE, sanitizeTriggerMode(mode));
     }
 
     public static String buttonAction(String prop, String defaultAction) {
