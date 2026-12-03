@@ -32,6 +32,7 @@ on boot
     write /proc/sys/kernel/sched_rt_period_us 1350000
     write /proc/sys/kernel/sched_rt_runtime_us 1250000
     write /proc/sys/kernel/sched_util_clamp_min_rt_default 0
+    write /proc/sys/vm/max_map_count 1048576
     write /dev/cpuset/background/cpus 0-3
     write /dev/cpuset/system-background/cpus 0-3
 
@@ -39,5 +40,6 @@ on property:sys.boot_completed=1
     write /proc/sys/kernel/sched_rt_period_us 1350000
     write /proc/sys/kernel/sched_rt_runtime_us 1250000
     write /proc/sys/kernel/sched_util_clamp_min_rt_default 0
+    write /proc/sys/vm/max_map_count 1048576
     write /dev/cpuset/background/cpus 0-3
     write /dev/cpuset/system-background/cpus 0-3
