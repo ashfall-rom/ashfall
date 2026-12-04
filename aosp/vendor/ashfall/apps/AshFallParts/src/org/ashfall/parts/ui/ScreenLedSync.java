@@ -84,6 +84,8 @@ public final class ScreenLedSync {
      */
     public static final String SCREEN_DIM = "persist.ashfall.led.screen_dim";
     public static final boolean DEFAULT_SCREEN_DIM = true;
+    public static final String SCREEN_DIM_MIN = "persist.ashfall.led.screen_dim_min";
+    public static final int DEFAULT_SCREEN_DIM_MIN = 0;
 
     /** 64x36 keeps the readback cheap and still gives each half 32x36 pixels. */
     private static final int CAPTURE_WIDTH = 64;
@@ -393,6 +395,16 @@ public final class ScreenLedSync {
 
     public static void setScreenDim(boolean dim) {
         Props.set(SCREEN_DIM, dim ? "1" : "0");
+    }
+
+    /** Minimum brightness floor (%) when "Dim dark scenes" is enabled. */
+    public static int screenDimMin() {
+        final int value = Props.getInt(SCREEN_DIM_MIN, DEFAULT_SCREEN_DIM_MIN);
+        return Math.max(0, Math.min(100, value));
+    }
+
+    public static void setScreenDimMin(int pct) {
+        Props.setInt(SCREEN_DIM_MIN, Math.max(0, Math.min(100, pct)));
     }
 
     /**
@@ -891,10 +903,12 @@ public final class ScreenLedSync {
         boostSaturation(mLeft, boost, mBoostedLeft);
         boostSaturation(mRight, boost, mBoostedRight);
         // Dark scenes should dim the ring instead of glowing as a bright
-        // grey/white: scale each ring by its own HSV value (max channel).
+        // grey/white: scale each ring by its own HSV value (max channel),
+        // clamped at the configured minimum brightness floor.
         if (screenDim()) {
-            dimDark(mBoostedLeft);
-            dimDark(mBoostedRight);
+            final int minDim = screenDimMin();
+            dimDark(mBoostedLeft, minDim);
+            dimDark(mBoostedRight, minDim);
         }
         final int rLeft = scale(mBoostedLeft[0], brightness);
         final int gLeft = scale(mBoostedLeft[1], brightness);
@@ -984,12 +998,20 @@ public final class ScreenLedSync {
     /**
      * "Dim dark scenes": multiply by HSV value (the brightest channel), so a
      * near-black half goes near-off and a fully bright colour is unchanged.
+     * When {@code minPct > 0}, the dimmed peak channel never falls below
+     * {@code minPct / 100f}, preserving hue and saturation.
      */
-    private static void dimDark(float[] colour) {
+    private static void dimDark(float[] colour, int minPct) {
         final float value = Math.max(colour[0], Math.max(colour[1], colour[2]));
-        colour[0] *= value;
-        colour[1] *= value;
-        colour[2] *= value;
+        if (value <= 0f) {
+            return;
+        }
+        final float minFloor = clamp01(minPct / 100f);
+        final float target = Math.max(minFloor, value * value);
+        final float factor = target / value;
+        colour[0] = clamp01(colour[0] * factor);
+        colour[1] = clamp01(colour[1] * factor);
+        colour[2] = clamp01(colour[2] * factor);
     }
 
     private static int scale(float value, int brightness) {

@@ -43,6 +43,7 @@ public final class Preset {
     public String mode;
     public int manualPct = 50;
     public String curve = Curve.DEFAULT;
+    public String icon = "";
     public boolean builtin;
 
     public Preset() {
@@ -75,6 +76,7 @@ public final class Preset {
         final Preset preset = new Preset(newId, newName, mode, false);
         preset.manualPct = manualPct;
         preset.curve = curve;
+        preset.icon = sanitizeIcon(icon);
         return preset;
     }
 
@@ -85,6 +87,7 @@ public final class Preset {
         object.put("mode", mode);
         object.put("manual_pct", manualPct);
         object.put("curve", curve);
+        object.put("icon", sanitizeIcon(icon));
         object.put("builtin", builtin);
         return object;
     }
@@ -96,8 +99,13 @@ public final class Preset {
         preset.mode = sanitizeMode(object.optString("mode", MODE_SMART));
         preset.manualPct = clamp(object.optInt("manual_pct", 50), 0, 100);
         preset.curve = Curve.parse(object.optString("curve", Curve.DEFAULT)).format();
+        preset.icon = sanitizeIcon(object.optString("icon", ""));
         preset.builtin = object.optBoolean("builtin", false);
         return preset;
+    }
+
+    public static String sanitizeIcon(String icon) {
+        return icon == null ? "" : icon.trim();
     }
 
     public static String sanitizeMode(String mode) {

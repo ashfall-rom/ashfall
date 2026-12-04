@@ -35,6 +35,8 @@ public final class Led {
     public static final String SYNC = "persist.ashfall.led.sync";
     public static final String BRIGHTNESS = "persist.ashfall.led.brightness";
     public static final String SPEED = "persist.ashfall.led.speed";
+    public static final String BREATH_MIN = "persist.ashfall.led.breath_min";
+    public static final String BREATH_MAX = "persist.ashfall.led.breath_max";
 
     /**
      * UI-only flag for "Match screen" (#167).  The daemon never reads it: the
@@ -57,9 +59,8 @@ public final class Led {
     public static final String MODE_STATIC = "static";
     public static final String MODE_BREATHING = "breathing";
     public static final String MODE_RAINBOW = "rainbow";
-    public static final String MODE_DUO = "duo";
     /**
-     * Sixth effect entry, "Match screen".  Never stored in {@link #MODE}: it is
+     * Fifth effect entry, "Match screen".  Never stored in {@link #MODE}: it is
      * a UI value that turns {@link #SCREEN_SYNC} on and leaves the last real
      * effect in place, so switching it off restores that effect.
      */
@@ -71,13 +72,15 @@ public final class Led {
     public static final String DEFAULT_COLOR = "FF8A3D";
     public static final int DEFAULT_BRIGHTNESS = 60;
     public static final int DEFAULT_SPEED = 5;
+    public static final int DEFAULT_BREATH_MIN = 2;
+    public static final int DEFAULT_BREATH_MAX = 100;
 
     public static final int TARGET_BOTH = 0;
     public static final int TARGET_LEFT = 1;
     public static final int TARGET_RIGHT = 2;
 
     public static final String[] MODES = {
-            MODE_OFF, MODE_STATIC, MODE_BREATHING, MODE_RAINBOW, MODE_DUO
+            MODE_OFF, MODE_STATIC, MODE_BREATHING, MODE_RAINBOW
     };
 
     private static long sSuspendToken;
@@ -244,6 +247,22 @@ public final class Led {
 
     public static void setSpeed(int value) {
         Props.setInt(SPEED, clamp(value, 1, 10));
+    }
+
+    public static int breathMin() {
+        return clamp(Props.getInt(BREATH_MIN, DEFAULT_BREATH_MIN), 0, 100);
+    }
+
+    public static void setBreathMin(int value) {
+        Props.setInt(BREATH_MIN, clamp(value, 0, 100));
+    }
+
+    public static int breathMax() {
+        return clamp(Props.getInt(BREATH_MAX, DEFAULT_BREATH_MAX), 0, 100);
+    }
+
+    public static void setBreathMax(int value) {
+        Props.setInt(BREATH_MAX, clamp(value, 0, 100));
     }
 
     public static String sanitizeColor(String rgb, String def) {

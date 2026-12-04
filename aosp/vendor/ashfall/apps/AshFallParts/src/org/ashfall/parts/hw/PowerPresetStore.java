@@ -136,7 +136,9 @@ public final class PowerPresetStore {
             return false;
         }
         existing.name = name.trim();
+        existing.builtin = matchesStock(existing);
         preset.name = existing.name;
+        preset.builtin = existing.builtin;
         persist();
         return true;
     }
@@ -180,10 +182,10 @@ public final class PowerPresetStore {
             return;
         }
         preset.sanitize();
+        preset.icon = Preset.sanitizeIcon(preset.icon);
+        preset.builtin = matchesStock(preset);
         for (int i = 0; i < mPresets.size(); i++) {
             if (mPresets.get(i).id.equals(preset.id)) {
-                final PowerPreset existing = mPresets.get(i);
-                preset.builtin = existing.builtin;
                 mPresets.set(i, preset);
                 persist();
                 return;
@@ -194,6 +196,10 @@ public final class PowerPresetStore {
             mPresets.add(preset);
             persist();
         }
+    }
+
+    public static boolean isStockId(String id) {
+        return tablePreset(id) != null;
     }
 
     /**
@@ -226,9 +232,55 @@ public final class PowerPresetStore {
         existing.keepGpuClocks = table.keepGpuClocks;
         existing.pinBigCores = table.pinBigCores;
         existing.busBoost = table.busBoost;
+        existing.icon = "";
         existing.builtin = true;
         persist();
         return true;
+    }
+
+    /** Duplicates a preset into a new user preset (preserving custom icon). */
+    public synchronized PowerPreset duplicate(PowerPreset source) {
+        if (source == null || mPresets.size() >= MAX_PRESETS) {
+            return null;
+        }
+        final PowerPreset copy = source.copy(newUserId(),
+                uniqueName(source.name + " copy"));
+        if (copy.icon.isEmpty() && isStockId(source.id)) {
+            copy.icon = defaultIconForStockId(source.id);
+        }
+        mPresets.add(copy);
+        persist();
+        return copy;
+    }
+
+    private static boolean matchesStock(PowerPreset preset) {
+        final PowerPreset stock = tablePreset(preset.id);
+        if (stock == null) {
+            return false;
+        }
+        return stock.name.equals(preset.name)
+                && stock.silverMhz == preset.silverMhz
+                && stock.goldMhz == preset.goldMhz
+                && stock.primeMhz == preset.primeMhz
+                && stock.governor.equals(preset.governor)
+                && stock.gpuMhz == preset.gpuMhz
+                && stock.keepGpuClocks == preset.keepGpuClocks
+                && stock.pinBigCores == preset.pinBigCores
+                && stock.busBoost == preset.busBoost
+                && Preset.sanitizeIcon(preset.icon).isEmpty();
+    }
+
+    private static String defaultIconForStockId(String id) {
+        switch (id) {
+            case ID_LOW_POWER:
+                return "low_power";
+            case ID_BALANCED:
+                return "balanced";
+            case ID_PERFORMANCE:
+                return "performance";
+            default:
+                return "";
+        }
     }
 
     /**
@@ -283,6 +335,7 @@ public final class PowerPresetStore {
         existing.keepGpuClocks = table.keepGpuClocks;
         existing.pinBigCores = table.pinBigCores;
         existing.busBoost = table.busBoost;
+        existing.icon = "";
         existing.builtin = true;
     }
 
@@ -351,6 +404,7 @@ public final class PowerPresetStore {
                                 && ID_PERFORMANCE.equals(preset.id)) {
                             preset.busBoost = true;
                         }
+                        preset.builtin = matchesStock(preset);
                         mPresets.add(preset);
                     }
                 }

@@ -134,7 +134,9 @@ public final class PresetStore {
             return false;
         }
         existing.name = name.trim();
+        existing.builtin = matchesStock(existing);
         preset.name = existing.name;
+        preset.builtin = existing.builtin;
         persist();
         return true;
     }
@@ -145,6 +147,9 @@ public final class PresetStore {
             return null;
         }
         final Preset copy = preset.copy(newUserId(), preset.name + " copy");
+        if (copy.icon.isEmpty() && isStockId(preset.id)) {
+            copy.icon = defaultIconForStockId(preset.id);
+        }
         mPresets.add(copy);
         persist();
         return copy;
@@ -195,10 +200,10 @@ public final class PresetStore {
         } else {
             preset.curve = Curve.parse(preset.curve).format();
         }
+        preset.icon = Preset.sanitizeIcon(preset.icon);
+        preset.builtin = matchesStock(preset);
         for (int i = 0; i < mPresets.size(); i++) {
             if (mPresets.get(i).id.equals(preset.id)) {
-                final Preset existing = mPresets.get(i);
-                preset.builtin = existing.builtin;
                 mPresets.set(i, preset);
                 persist();
                 return;
@@ -238,9 +243,39 @@ public final class PresetStore {
         existing.mode = stock.mode;
         existing.manualPct = stock.manualPct;
         existing.curve = stock.curve;
+        existing.icon = "";
         existing.builtin = true;
         persist();
         return true;
+    }
+
+    private static boolean matchesStock(Preset preset) {
+        final Preset stock = stockPreset(preset.id);
+        if (stock == null) {
+            return ID_OFF.equals(preset.id);
+        }
+        return stock.name.equals(preset.name)
+                && stock.mode.equals(preset.mode)
+                && stock.manualPct == preset.manualPct
+                && stock.curve.equals(preset.curve)
+                && Preset.sanitizeIcon(preset.icon).isEmpty();
+    }
+
+    private static String defaultIconForStockId(String id) {
+        switch (id) {
+            case ID_QUIET:
+                return "quiet";
+            case ID_BALANCED:
+                return "balanced";
+            case ID_MAX:
+                return "performance";
+            case ID_MANUAL:
+                return "manual";
+            case ID_SMART:
+                return "smart";
+            default:
+                return "";
+        }
     }
 
     /** The five stock ids that {@link #resetPreset} can restore. */
@@ -297,6 +332,7 @@ public final class PresetStore {
                         if (preset.id == null || preset.id.length() > Preset.MAX_ID_LENGTH) {
                             continue;
                         }
+                        preset.builtin = matchesStock(preset);
                         mPresets.add(preset);
                     }
                 }

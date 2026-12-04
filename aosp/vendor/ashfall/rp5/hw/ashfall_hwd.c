@@ -50,6 +50,8 @@ _Static_assert(HWD_VALUE_WATCH_MAX >= FAN_CURVE_MAX_LEN + 1,
 #define PROP_LED_SYNC "persist.ashfall.led.sync"
 #define PROP_LED_BRIGHTNESS "persist.ashfall.led.brightness"
 #define PROP_LED_SPEED "persist.ashfall.led.speed"
+#define PROP_LED_BREATH_MIN "persist.ashfall.led.breath_min"
+#define PROP_LED_BREATH_MAX "persist.ashfall.led.breath_max"
 
 #define PROP_UI_FAN_LIVE "ashfall.ui.fan_live"
 #define PROP_UI_POWER_LIVE "ashfall.ui.power_live"
@@ -290,6 +292,10 @@ static void read_led_settings(led_settings *out, bool override_live,
     next.brightness =
         prop_get_int_range(PROP_LED_BRIGHTNESS, defaults.brightness, 0, 100);
     next.speed = prop_get_int_range(PROP_LED_SPEED, defaults.speed, 1, 10);
+    next.breath_min =
+        prop_get_int_range(PROP_LED_BREATH_MIN, defaults.breath_min, 0, 100);
+    next.breath_max =
+        prop_get_int_range(PROP_LED_BREATH_MAX, defaults.breath_max, 0, 100);
 
     /* ashfall.ui.led_override="RRGGBB:RRGGBB" (left:right, final colours incl.
      * intensity), used by the gamepad tester.  Empty = normal lighting.  A

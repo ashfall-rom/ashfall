@@ -19,7 +19,8 @@
  * gamma-encoded so the fade looks even and has no visible steps at speed 5
  * (docs/phase5.md §6.1). */
 #define LED_BREATH_GAMMA 2.2
-#define LED_BREATH_MIN 0.02
+#define LED_BREATH_MIN_PCT 2
+#define LED_BREATH_MAX_PCT 100
 /* Input RGB colours (settings, HSV rainbow, default #FF8A3D) are sRGB-encoded,
  * whereas sn3112/htr3212 1-R:G:B registers drive linear PWM duty cycles.
  * Without gamma decoding, sRGB mid-tones push 2-5x too much green/blue PWM,
@@ -41,6 +42,8 @@ void led_settings_default(led_settings *out)
     out->sync = true;
     out->brightness = 60;
     out->speed = 5;
+    out->breath_min = LED_BREATH_MIN_PCT;
+    out->breath_max = LED_BREATH_MAX_PCT;
 }
 
 static const struct {
@@ -51,7 +54,6 @@ static const struct {
     {"static", LED_MODE_STATIC},
     {"breathing", LED_MODE_BREATHING},
     {"rainbow", LED_MODE_RAINBOW},
-    {"duo", LED_MODE_DUO},
 };
 
 bool led_parse_mode(const char *name, led_mode *out)
@@ -145,7 +147,6 @@ bool led_is_animated(const led_state *state)
     switch (state->settings.mode) {
     case LED_MODE_BREATHING:
     case LED_MODE_RAINBOW:
-    case LED_MODE_DUO:
         return true;
     default:
         return false;
@@ -277,15 +278,6 @@ static rgb_t linear_scale_to_pwm(linear_rgb_t c, double factor)
     return out;
 }
 
-static linear_rgb_t lerp_linear(linear_rgb_t a, linear_rgb_t b, double t)
-{
-    return (linear_rgb_t){
-        a.r + (b.r - a.r) * t,
-        a.g + (b.g - a.g) * t,
-        a.b + (b.b - a.b) * t,
-    };
-}
-
 /* h in [0,1) */
 static rgb_t hsv_to_rgb(double h, double s, double v)
 {
@@ -351,19 +343,21 @@ void led_frame(const led_state *state, int64_t now_ms, rgb_t out[2])
         double period = 12000.0 / speed;
         double phase = fmod(elapsed, period) / period;
         double perceptual = 0.5 - 0.5 * cos(2.0 * AH_PI * phase);
+        int bmin = set->breath_min < 0 ? 0 : set->breath_min > 100 ? 100
+                                                                   : set->breath_min;
+        int bmax = set->breath_max < 0 ? 0 : set->breath_max > 100 ? 100
+                                                                   : set->breath_max;
+        double min_f;
+        double max_f;
 
-        level = LED_BREATH_MIN +
-                (1.0 - LED_BREATH_MIN) * pow(perceptual, LED_BREATH_GAMMA);
-        break;
-    }
-    case LED_MODE_DUO: {
-        double period = 15000.0 / speed;
-        double phase = fmod(elapsed, period) / period;
-        double t = 0.5 - 0.5 * cos(2.0 * AH_PI * phase);
-
-        left = lerp_linear(srgb_to_linear(set->left),
-                           srgb_to_linear(set->right), t);
-        right = left; /* both sticks fade between the two colours */
+        if (bmin > bmax) {
+            int tmp = bmin;
+            bmin = bmax;
+            bmax = tmp;
+        }
+        min_f = bmin / 100.0;
+        max_f = bmax / 100.0;
+        level = min_f + (max_f - min_f) * pow(perceptual, LED_BREATH_GAMMA);
         break;
     }
     case LED_MODE_RAINBOW: {

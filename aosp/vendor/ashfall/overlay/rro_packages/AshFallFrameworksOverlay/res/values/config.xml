@@ -6,4 +6,8 @@
     <string-array name="theming_defaults" translatable="false">
         <item>*|TONAL_SPOT|#FF8A3D</item>
     </string-array>
+
+    <!-- Handheld: FaceDownDetector batches accelerometer (2s max latency), which
+         stalls icm4x6xx accel + gyro on stock RP5 SLPI firmware. -->
+    <bool name="config_flipToScreenOffEnabled">false</bool>
 </resources>

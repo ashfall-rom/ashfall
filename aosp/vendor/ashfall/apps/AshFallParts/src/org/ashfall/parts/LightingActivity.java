@@ -50,7 +50,7 @@ public class LightingActivity extends PartsActivity {
     public static class LightingFragment extends PreferenceFragmentCompat {
 
         private static final String[] EFFECT_VALUES = {
-                Led.MODE_STATIC, Led.MODE_BREATHING, Led.MODE_RAINBOW, Led.MODE_DUO,
+                Led.MODE_STATIC, Led.MODE_BREATHING, Led.MODE_RAINBOW,
                 Led.MODE_SCREEN,
         };
 
@@ -60,10 +60,13 @@ public class LightingActivity extends PartsActivity {
         private SliderPreference mBrightness;
         private Preference mEffect;
         private SliderPreference mSpeed;
+        private SliderPreference mBreathMin;
+        private SliderPreference mBreathMax;
         private Preference mScreenRate;
         private Preference mScreenDelay;
         private Preference mScreenBoost;
         private SwitchPreferenceCompat mScreenDim;
+        private SliderPreference mScreenDimMin;
         private Preference mScreenNote;
 
         @Override
@@ -144,6 +147,36 @@ public class LightingActivity extends PartsActivity {
             });
             effectCategory.addPreference(mSpeed);
 
+            mBreathMin = new SliderPreference(requireContext());
+            mBreathMin.setKey("lighting_breath_min");
+            mBreathMin.setTitle(R.string.lighting_breath_min_title);
+            mBreathMin.setRange(0, 100);
+            mBreathMin.setValue(Led.breathMin());
+            mBreathMin.setValueFormat(getString(R.string.percent_value_format));
+            mBreathMin.setValueChangedListener((preference, value) -> {
+                if (value > Led.breathMax()) {
+                    Led.setBreathMax(value);
+                }
+                Led.setBreathMin(value);
+                refresh();
+            });
+            effectCategory.addPreference(mBreathMin);
+
+            mBreathMax = new SliderPreference(requireContext());
+            mBreathMax.setKey("lighting_breath_max");
+            mBreathMax.setTitle(R.string.lighting_breath_max_title);
+            mBreathMax.setRange(0, 100);
+            mBreathMax.setValue(Led.breathMax());
+            mBreathMax.setValueFormat(getString(R.string.percent_value_format));
+            mBreathMax.setValueChangedListener((preference, value) -> {
+                if (value < Led.breathMin()) {
+                    Led.setBreathMin(value);
+                }
+                Led.setBreathMax(value);
+                refresh();
+            });
+            effectCategory.addPreference(mBreathMax);
+
             // Match screen (#167): capture rate plus the short limits note.
             mScreenRate = new Preference(requireContext());
             mScreenRate.setKey("lighting_screen_rate");
@@ -183,6 +216,18 @@ public class LightingActivity extends PartsActivity {
                 return true;
             });
             effectCategory.addPreference(mScreenDim);
+
+            mScreenDimMin = new SliderPreference(requireContext());
+            mScreenDimMin.setKey("lighting_screen_dim_min");
+            mScreenDimMin.setTitle(R.string.lighting_screen_dim_min_title);
+            mScreenDimMin.setRange(0, 100);
+            mScreenDimMin.setValue(ScreenLedSync.screenDimMin());
+            mScreenDimMin.setValueFormat(getString(R.string.percent_value_format));
+            mScreenDimMin.setValueChangedListener((preference, value) -> {
+                ScreenLedSync.setScreenDimMin(value);
+                refresh();
+            });
+            effectCategory.addPreference(mScreenDimMin);
 
             mScreenNote = new Preference(requireContext());
             mScreenNote.setKey("lighting_screen_note");
@@ -246,7 +291,6 @@ public class LightingActivity extends PartsActivity {
                     getString(R.string.lighting_effect_static),
                     getString(R.string.lighting_effect_breathing),
                     getString(R.string.lighting_effect_rainbow),
-                    getString(R.string.lighting_effect_duo),
                     getString(R.string.lighting_effect_screen),
             };
             final String current = Led.isOn() ? Led.effect()
@@ -400,13 +444,17 @@ public class LightingActivity extends PartsActivity {
             mSpeed.setTitle(R.string.lighting_speed_title);
             mSpeed.setValue(Led.speed());
             // Match screen is a literal per-half average with an optional
-            // delay, so led.speed no longer drives it.  Breathing, rainbow and
-            // duo keep the speed slider (duo is animated with led.speed too,
-            // 5000/speed, #100).
-            final boolean animated = Led.MODE_BREATHING.equals(effect)
-                    || Led.MODE_RAINBOW.equals(effect)
-                    || Led.MODE_DUO.equals(effect);
+            // delay, so led.speed does not drive it.
+            final boolean breathing = Led.MODE_BREATHING.equals(effect);
+            final boolean animated = breathing || Led.MODE_RAINBOW.equals(effect);
             mSpeed.setEnabled(animated);
+
+            final int breathMin = Led.breathMin();
+            final int breathMax = Math.max(breathMin, Led.breathMax());
+            mBreathMin.setVisible(breathing);
+            mBreathMin.setValue(breathMin);
+            mBreathMax.setVisible(breathing);
+            mBreathMax.setValue(breathMax);
 
             mScreenRate.setVisible(screen);
             mScreenRate.setSummary(getString(R.string.lighting_screen_rate_value,
@@ -415,8 +463,11 @@ public class LightingActivity extends PartsActivity {
             mScreenDelay.setSummary(delayLabel(ScreenLedSync.screenDelay()));
             mScreenBoost.setVisible(screen);
             mScreenBoost.setSummary(boostLabel(ScreenLedSync.screenBoost()));
+            final boolean dimEnabled = ScreenLedSync.screenDim();
             mScreenDim.setVisible(screen);
-            mScreenDim.setChecked(ScreenLedSync.screenDim());
+            mScreenDim.setChecked(dimEnabled);
+            mScreenDimMin.setVisible(screen && dimEnabled);
+            mScreenDimMin.setValue(ScreenLedSync.screenDimMin());
             mScreenNote.setVisible(screen);
         }
     }

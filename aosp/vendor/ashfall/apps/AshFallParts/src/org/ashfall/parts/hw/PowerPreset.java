@@ -54,6 +54,7 @@ public final class PowerPreset {
     public boolean pinBigCores;
     /** Unlock DDR/LLCC bus_dcvs caps/floors and disable KGSL bus split (#277). */
     public boolean busBoost;
+    public String icon = "";
     public boolean builtin;
 
     public PowerPreset() {
@@ -155,6 +156,7 @@ public final class PowerPreset {
         preset.keepGpuClocks = keepGpuClocks;
         preset.pinBigCores = pinBigCores;
         preset.busBoost = busBoost;
+        preset.icon = Preset.sanitizeIcon(icon);
         return preset;
     }
 
@@ -170,6 +172,7 @@ public final class PowerPreset {
         object.put("keep_gpu_clocks", keepGpuClocks);
         object.put("pin_big_cores", pinBigCores);
         object.put("bus_boost", busBoost);
+        object.put("icon", Preset.sanitizeIcon(icon));
         object.put("builtin", builtin);
         return object;
     }
@@ -187,6 +190,7 @@ public final class PowerPreset {
         preset.keepGpuClocks = object.optBoolean("keep_gpu_clocks", false);
         preset.pinBigCores = object.optBoolean("pin_big_cores", false);
         preset.busBoost = object.optBoolean("bus_boost", false);
+        preset.icon = Preset.sanitizeIcon(object.optString("icon", ""));
         preset.builtin = object.optBoolean("builtin", false);
         preset.sanitize();
         return preset;

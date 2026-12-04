@@ -1,0 +1,32 @@
+From 1669efd38ee06990690654dee4dc22164eb02301 Mon Sep 17 00:00:00 2001
+From: T3Code <t3code-bot@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 22:05:54 +0100
+Subject: [PATCH] sensorservice: clamp batch latency to zero for RP5 SLPI
+
+RP5's icm4x6xx Qualcomm SLPI driver stalls accelerometer and gyroscope streams whenever any sensor client activates or falls back to non-zero FIFO batching latency (e.g. FaceDownDetector's 2000ms). Clamp maxBatchReportLatencyNs to 0 unless persist.ashfall.sensors.allow_batch is explicitly set.
+
+Change-Id: Ic853d82111439ed2df4a3a74d432b55bfe616216
+---
+ services/sensorservice/SensorDevice.cpp | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/services/sensorservice/SensorDevice.cpp b/services/sensorservice/SensorDevice.cpp
+index e08f065..156d5f3 100644
+--- a/services/sensorservice/SensorDevice.cpp
++++ b/services/sensorservice/SensorDevice.cpp
+@@ -661,7 +661,11 @@ status_t SensorDevice::batch(void* ident, int handle, int flags, int64_t samplin
+     if (samplingPeriodNs < MINIMUM_EVENTS_PERIOD) {
+         samplingPeriodNs = MINIMUM_EVENTS_PERIOD;
+     }
+-    if (maxBatchReportLatencyNs < 0) {
++    // RP5's icm4x6xx SLPI driver stalls accelerometer and gyroscope streams when
++    // any listener uses non-zero FIFO batch latency. Clamp to 0 unless explicitly
++    // re-enabled for debugging via persist.ashfall.sensors.allow_batch.
++    if (maxBatchReportLatencyNs < 0 ||
++        !android::base::GetBoolProperty("persist.ashfall.sensors.allow_batch", false)) {
+         maxBatchReportLatencyNs = 0;
+     }
+ 
+-- 
+2.56.0
+

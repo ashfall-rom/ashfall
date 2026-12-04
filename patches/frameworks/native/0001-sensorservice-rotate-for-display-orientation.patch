@@ -1,0 +1,146 @@
+From 3f8b47f53d66f47bd60dff73f9d5c4a32565809f Mon Sep 17 00:00:00 2001
+From: T3Code <t3code-bot@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 14:48:32 +0100
+Subject: [PATCH] sensorservice: rotate sensor events for
+ primary_display_orientation
+
+Stock RP5 vendor sensors report events in the portrait panel frame, while
+AshFall declares the primary display rotated via
+ro.surface_flinger.primary_display_orientation=ORIENTATION_90 so ROTATION_0
+is landscape. Rotate HAL sensor vectors, quaternions, and device orientation
+to match the logical natural display orientation.
+
+Change-Id: Idd72639c9bad88b4f674280e8aa8f8e13fdb79bd
+---
+ services/sensorservice/SensorDevice.cpp | 87 +++++++++++++++++++++++++
+ 1 file changed, 87 insertions(+)
+
+diff --git a/services/sensorservice/SensorDevice.cpp b/services/sensorservice/SensorDevice.cpp
+index ed0f8ad..e08f065 100644
+--- a/services/sensorservice/SensorDevice.cpp
++++ b/services/sensorservice/SensorDevice.cpp
+@@ -17,6 +17,7 @@
+ #include "SensorDevice.h"
+ 
+ #include <android-base/logging.h>
++#include <android-base/properties.h>
+ #include <android/util/ProtoOutputStream.h>
+ #include <android_hardware_flags.h>
+ #include <com_android_frameworks_sensorservice_flags.h>
+@@ -30,10 +31,13 @@
+ 
+ #include <chrono>
+ #include <cinttypes>
++#include <cmath>
+ #include <condition_variable>
+ #include <cstddef>
+ #include <mutex>
++#include <string>
+ #include <thread>
++#include <utility>
+ 
+ #include "AidlSensorHalWrapper.h"
+ #include "HidlSensorHalWrapper.h"
+@@ -67,6 +71,85 @@ enum DevicePrivateBase : int32_t {
+     DEVICE_PRIVATE_BASE = 65536,
+ };
+ 
++int displayOrientationQuarterTurns() {
++    static const int turns = []() {
++        const std::string orientation = android::base::GetProperty(
++                "ro.surface_flinger.primary_display_orientation", "ORIENTATION_0");
++        if (orientation == "ORIENTATION_90") return 1;
++        if (orientation == "ORIENTATION_180") return 2;
++        if (orientation == "ORIENTATION_270") return 3;
++        return 0;
++    }();
++    return turns;
++}
++
++void rotateVec3QuarterTurn(float v[3]) {
++    const float x = v[0];
++    const float y = v[1];
++    v[0] = -y;
++    v[1] = x;
++}
++
++void rotateQuatQuarterTurn(float q[4]) {
++    // q_EL = q_EP * q_LP^-1 where q_LP rotates the body frame +90 deg around +Z.
++    constexpr float kInvSqrt2 = 0.70710678118654752440f;
++    const float qx = q[0];
++    const float qy = q[1];
++    const float qz = q[2];
++    const float qw = q[3];
++    q[0] = (qx - qy) * kInvSqrt2;
++    q[1] = (qy + qx) * kInvSqrt2;
++    q[2] = (qz - qw) * kInvSqrt2;
++    q[3] = (qw + qz) * kInvSqrt2;
++}
++
++void rotateSensorEvent(sensors_event_t* event, int quarterTurns) {
++    for (int step = 0; step < quarterTurns; step++) {
++        switch (event->type) {
++            case SENSOR_TYPE_ACCELEROMETER:
++            case SENSOR_TYPE_MAGNETIC_FIELD:
++            case SENSOR_TYPE_GYROSCOPE:
++            case SENSOR_TYPE_GRAVITY:
++            case SENSOR_TYPE_LINEAR_ACCELERATION:
++                rotateVec3QuarterTurn(event->data);
++                break;
++            case SENSOR_TYPE_MAGNETIC_FIELD_UNCALIBRATED:
++            case SENSOR_TYPE_GYROSCOPE_UNCALIBRATED:
++            case SENSOR_TYPE_ACCELEROMETER_UNCALIBRATED:
++                rotateVec3QuarterTurn(event->data);
++                rotateVec3QuarterTurn(event->data + 3);
++                break;
++            case SENSOR_TYPE_ACCELEROMETER_LIMITED_AXES:
++            case SENSOR_TYPE_GYROSCOPE_LIMITED_AXES:
++                rotateVec3QuarterTurn(event->limited_axes_imu.calib);
++                std::swap(event->limited_axes_imu.x_supported,
++                          event->limited_axes_imu.y_supported);
++                break;
++            case SENSOR_TYPE_ACCELEROMETER_LIMITED_AXES_UNCALIBRATED:
++            case SENSOR_TYPE_GYROSCOPE_LIMITED_AXES_UNCALIBRATED:
++                rotateVec3QuarterTurn(event->limited_axes_imu_uncalibrated.uncalib);
++                rotateVec3QuarterTurn(event->limited_axes_imu_uncalibrated.bias);
++                std::swap(event->limited_axes_imu_uncalibrated.x_supported,
++                          event->limited_axes_imu_uncalibrated.y_supported);
++                break;
++            case SENSOR_TYPE_ROTATION_VECTOR:
++            case SENSOR_TYPE_GAME_ROTATION_VECTOR:
++            case SENSOR_TYPE_GEOMAGNETIC_ROTATION_VECTOR:
++                rotateQuatQuarterTurn(event->data);
++                break;
++            case SENSOR_TYPE_DEVICE_ORIENTATION: {
++                const int rot = static_cast<int>(std::lround(event->data[0]));
++                if (rot >= 0 && rot <= 3) {
++                    event->data[0] = static_cast<float>((rot + 3) & 3);
++                }
++                break;
++            }
++            default:
++                return;
++        }
++    }
++}
++
+ } // anonymous namespace
+ 
+ SensorDevice::SensorDevice() : mInHalBypassMode(false) {
+@@ -382,9 +465,13 @@ ssize_t SensorDevice::poll(sensors_event_t* buffer, size_t count) {
+     }
+ 
+     if (eventsRead > 0) {
++        const int quarterTurns = mInHalBypassMode ? 0 : displayOrientationQuarterTurns();
+         for (ssize_t i = 0; i < eventsRead; i++) {
+             float resolution = getResolutionForSensor(buffer[i].sensor);
+             android::SensorDeviceUtils::quantizeSensorEventValues(&buffer[i], resolution);
++            if (quarterTurns > 0) {
++                rotateSensorEvent(&buffer[i], quarterTurns);
++            }
+ 
+             if (buffer[i].type == SENSOR_TYPE_DYNAMIC_SENSOR_META) {
+                 struct dynamic_sensor_meta_event& dyn = buffer[i].dynamic_sensor_meta;
+-- 
+2.56.0
+

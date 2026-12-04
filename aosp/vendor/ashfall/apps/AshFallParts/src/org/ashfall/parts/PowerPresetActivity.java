@@ -232,6 +232,7 @@ public class PowerPresetActivity extends PartsActivity {
         private TogglePreference mPinBigCores;
         private TogglePreference mBusBoost;
         private Preference mApply;
+        private Preference mIcon;
         private Preference mRename;
 
         static PresetEditFragment newInstance(String presetId) {
@@ -426,8 +427,7 @@ public class PowerPresetActivity extends PartsActivity {
             duplicate.setSummary(R.string.power_editor_duplicate_summary);
             duplicate.setIcon(R.drawable.ic_preset_duplicate);
             duplicate.setOnPreferenceClickListener(preference -> {
-                final PowerPreset copy = mStore.add(mPreset,
-                        mStore.newPresetName(requireContext()));
+                final PowerPreset copy = mStore.duplicate(mPreset);
                 if (copy == null) {
                     Toast.makeText(requireContext(), R.string.power_preset_limit,
                             Toast.LENGTH_SHORT).show();
@@ -438,14 +438,20 @@ public class PowerPresetActivity extends PartsActivity {
             });
             actions.addPreference(duplicate);
 
-            if (mPreset.builtin) {
+            if (PowerPresetStore.isStockId(mPreset.id)) {
                 final Preference reset = new Preference(requireContext());
                 reset.setKey("power_editor_reset");
                 reset.setTitle(R.string.power_editor_reset_one_title);
                 reset.setSummary(R.string.power_editor_reset_one_summary);
                 reset.setIcon(R.drawable.ic_preset_reset);
                 reset.setOnPreferenceClickListener(preference -> {
-                    mStore.resetPreset(mPreset);
+                    if (!mStore.resetPreset(mPreset)) {
+                        return true;
+                    }
+                    final PowerPreset stored = mStore.byId(mPreset.id);
+                    if (stored != null) {
+                        mPreset = stored;
+                    }
                     if (isActive()) {
                         Power.apply(mPreset);
                     }
@@ -462,6 +468,18 @@ public class PowerPresetActivity extends PartsActivity {
             manage.setTitle(R.string.preset_manage_category);
             manage.setIconSpaceReserved(false);
             screen.addPreference(manage);
+
+            mIcon = new Preference(requireContext());
+            mIcon.setKey("power_editor_icon");
+            mIcon.setTitle(R.string.preset_icon_title);
+            mIcon.setOnPreferenceClickListener(preference -> {
+                Ui.showPresetIconDialog(requireContext(), Ui.effectivePowerIconKey(mPreset), key -> {
+                    mPreset.icon = key.equals(Ui.defaultPowerPresetIconKey(mPreset.id)) ? "" : key;
+                    commit();
+                });
+                return true;
+            });
+            manage.addPreference(mIcon);
 
             mRename = new Preference(requireContext());
             mRename.setKey("power_editor_rename");
@@ -592,6 +610,11 @@ public class PowerPresetActivity extends PartsActivity {
                         new PresetOverviewPreference.Row(
                                 getString(R.string.preset_spec_tuning),
                                 Ui.powerBoostFlagsSummary(requireContext(), mPreset)));
+            }
+            if (mIcon != null) {
+                mIcon.setIcon(Ui.tintedPresetIcon(requireContext(), Ui.powerPresetIcon(mPreset)));
+                mIcon.setSummary(Ui.presetIconLabel(requireContext(),
+                        Ui.effectivePowerIconKey(mPreset)));
             }
             if (mRename != null) {
                 mRename.setSummary(mPreset.name);

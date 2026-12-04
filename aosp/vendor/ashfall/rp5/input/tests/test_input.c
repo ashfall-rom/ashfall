@@ -1232,7 +1232,7 @@ static void test_fusion_remap(void)
     pad = fusion_pad_index(&fs, "0b05:1b21:usb");
     flush_prime(&fs);
 
-    /* DEFAULT/XBOX are identity. */
+    /* DEFAULT/XBOX are identity on external pads; NINTENDO swaps. */
     CHECK_EQ(fusion_layout_code(FUSION_LAYOUT_DEFAULT, BTN_A), BTN_A);
     CHECK_EQ(fusion_layout_code(FUSION_LAYOUT_XBOX, BTN_A), BTN_A);
     CHECK_EQ(fusion_layout_code(FUSION_LAYOUT_NINTENDO, BTN_A), BTN_B);
@@ -1242,6 +1242,23 @@ static void test_fusion_remap(void)
     CHECK_EQ(fusion_layout_code(FUSION_LAYOUT_SWAP_AB, BTN_X), BTN_X);
     CHECK_EQ(fusion_layout_code(FUSION_LAYOUT_SWAP_XY, BTN_A), BTN_A);
     CHECK_EQ(fusion_layout_code(FUSION_LAYOUT_SWAP_XY, BTN_Y), BTN_X);
+
+    /* Internal MCU pad is natively Nintendo: DEFAULT/NINTENDO are identity;
+     * XBOX swaps A<->B and X<->Y. */
+    CHECK_EQ(fusion_pad_layout_code(FUSION_CONN_MCU, FUSION_LAYOUT_DEFAULT, BTN_A),
+             BTN_A);
+    CHECK_EQ(fusion_pad_layout_code(FUSION_CONN_MCU, FUSION_LAYOUT_NINTENDO, BTN_A),
+             BTN_A);
+    CHECK_EQ(fusion_pad_layout_code(FUSION_CONN_MCU, FUSION_LAYOUT_NINTENDO, BTN_X),
+             BTN_X);
+    CHECK_EQ(fusion_pad_layout_code(FUSION_CONN_MCU, FUSION_LAYOUT_XBOX, BTN_A),
+             BTN_B);
+    CHECK_EQ(fusion_pad_layout_code(FUSION_CONN_MCU, FUSION_LAYOUT_XBOX, BTN_B),
+             BTN_A);
+    CHECK_EQ(fusion_pad_layout_code(FUSION_CONN_MCU, FUSION_LAYOUT_XBOX, BTN_X),
+             BTN_Y);
+    CHECK_EQ(fusion_pad_layout_code(FUSION_CONN_MCU, FUSION_LAYOUT_XBOX, BTN_Y),
+             BTN_X);
 
     /* NINTENDO swaps both face-button pairs before the merge. */
     fusion_key_event(&fs, pad, BTN_A, 1);

@@ -139,12 +139,16 @@ void fusion_key_format(uint16_t vendor, uint16_t product,
              fusion_connection_name(connection));
 }
 
-uint16_t fusion_layout_code(enum fusion_layout layout, uint16_t code)
+uint16_t fusion_pad_layout_code(enum fusion_connection connection,
+                                enum fusion_layout layout, uint16_t code)
 {
-    bool swap_ab = layout == FUSION_LAYOUT_NINTENDO ||
-                   layout == FUSION_LAYOUT_SWAP_AB;
-    bool swap_xy = layout == FUSION_LAYOUT_NINTENDO ||
-                   layout == FUSION_LAYOUT_SWAP_XY;
+    /* The RP5 internal MCU pad is natively Nintendo-layout, whereas external
+     * USB/BT controllers are natively Xbox-layout. */
+    bool swap_face = connection == FUSION_CONN_MCU
+                         ? layout == FUSION_LAYOUT_XBOX
+                         : layout == FUSION_LAYOUT_NINTENDO;
+    bool swap_ab = swap_face || layout == FUSION_LAYOUT_SWAP_AB;
+    bool swap_xy = swap_face || layout == FUSION_LAYOUT_SWAP_XY;
 
     if (swap_ab) {
         if (code == BTN_A)
@@ -161,13 +165,18 @@ uint16_t fusion_layout_code(enum fusion_layout layout, uint16_t code)
     return code;
 }
 
+uint16_t fusion_layout_code(enum fusion_layout layout, uint16_t code)
+{
+    return fusion_pad_layout_code(FUSION_CONN_USB, layout, code);
+}
+
 uint16_t fusion_map_code(const struct fusion_pad *pad, uint16_t code)
 {
     uint16_t mapped;
 
     if (!pad)
         return code;
-    mapped = fusion_layout_code(pad->layout, code);
+    mapped = fusion_pad_layout_code(pad->connection, pad->layout, code);
     for (int i = 0; i < pad->map_count && i < FUSION_MAX_REMAP; i++) {
         if (pad->map[i].from == mapped)
             return pad->map[i].to;

@@ -184,9 +184,12 @@ void fusion_key_format(uint16_t vendor, uint16_t product,
                        enum fusion_connection connection, char *buf,
                        size_t len);
 
-/* Layout mode mapping for a single key code (identity for DEFAULT/XBOX and
- * for CUSTOM, whose work is done by the from->to map). */
+/* Layout mode mapping for a single key code (identity for DEFAULT/XBOX on
+ * external pads, or DEFAULT/NINTENDO on the internal MCU pad, and for CUSTOM,
+ * whose work is done by the from->to map). */
 uint16_t fusion_layout_code(enum fusion_layout layout, uint16_t code);
+uint16_t fusion_pad_layout_code(enum fusion_connection connection,
+                                enum fusion_layout layout, uint16_t code);
 
 /* Layout mode followed by the pad's custom map, i.e. what the merge sees. */
 uint16_t fusion_map_code(const struct fusion_pad *pad, uint16_t code);
