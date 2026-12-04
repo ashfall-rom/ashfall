@@ -53,4 +53,23 @@
     <string name="preset_power_flag_gpu_hold">GPU hold</string>
     <string name="preset_power_flag_pin_cores">Pin big cores</string>
     <string name="preset_power_flag_bus_boost">Bus boost</string>
+
+    <!-- Custom preset icon picker -->
+    <string name="preset_icon_title">Icon</string>
+    <string name="preset_icon_dialog_title">Choose icon</string>
+    <string name="preset_icon_custom">Default</string>
+    <string name="preset_icon_quiet">Quiet</string>
+    <string name="preset_icon_balanced">Balanced</string>
+    <string name="preset_icon_performance">Performance</string>
+    <string name="preset_icon_low_power">Low power</string>
+    <string name="preset_icon_manual">Manual</string>
+    <string name="preset_icon_smart">Smart</string>
+    <string name="preset_icon_curve">Curve</string>
+    <string name="preset_icon_fan">Fan</string>
+    <string name="preset_icon_power">Power</string>
+    <string name="preset_icon_gaming">Gaming</string>
+    <string name="preset_icon_cpu">CPU</string>
+    <string name="preset_icon_gpu">GPU</string>
+    <string name="preset_icon_lighting">Sparkle</string>
+    <string name="preset_icon_memory">Memory</string>
 </resources>

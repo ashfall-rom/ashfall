@@ -236,6 +236,7 @@ public class PresetActivity extends PartsActivity {
         private SliderPreference mManual;
         private Preference mCurve;
         private Preference mApply;
+        private Preference mIcon;
         private Preference mRename;
 
         static PresetEditFragment newInstance(String presetId) {
@@ -421,6 +422,18 @@ public class PresetActivity extends PartsActivity {
             manage.setIconSpaceReserved(false);
             screen.addPreference(manage);
 
+            mIcon = new Preference(requireContext());
+            mIcon.setKey("preset_editor_icon");
+            mIcon.setTitle(R.string.preset_icon_title);
+            mIcon.setOnPreferenceClickListener(preference -> {
+                Ui.showPresetIconDialog(requireContext(), Ui.effectiveFanIconKey(mPreset), key -> {
+                    mPreset.icon = key.equals(Ui.defaultFanPresetIconKey(mPreset.id)) ? "" : key;
+                    commit();
+                });
+                return true;
+            });
+            manage.addPreference(mIcon);
+
             mRename = new Preference(requireContext());
             mRename.setKey("preset_editor_rename");
             mRename.setTitle(R.string.rename);
@@ -521,6 +534,11 @@ public class PresetActivity extends PartsActivity {
                 mCurve.setVisible(smartMode);
                 mCurve.setSummary(getString(R.string.fan_preset_curve_summary,
                         mPreset.parsedCurve().size()));
+            }
+            if (mIcon != null) {
+                mIcon.setIcon(Ui.tintedPresetIcon(requireContext(), Ui.fanPresetIcon(mPreset)));
+                mIcon.setSummary(Ui.presetIconLabel(requireContext(),
+                        Ui.effectiveFanIconKey(mPreset)));
             }
             if (mRename != null) {
                 mRename.setSummary(mPreset.name);

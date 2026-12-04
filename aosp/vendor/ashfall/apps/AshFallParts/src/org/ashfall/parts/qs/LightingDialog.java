@@ -74,6 +74,12 @@ public class LightingDialog extends Dialog {
     private TextView mBrightnessValue;
     private SeekBar mSpeed;
     private TextView mSpeedValue;
+    private View mBreathMinRow;
+    private SeekBar mBreathMin;
+    private TextView mBreathMinValue;
+    private View mBreathMaxRow;
+    private SeekBar mBreathMax;
+    private TextView mBreathMaxValue;
     private RadioButton mEffectScreen;
     private LinearLayout mScreenRow;
     private TextView mScreenRateValue;
@@ -83,6 +89,9 @@ public class LightingDialog extends Dialog {
     private TextView mScreenBoostValue;
     private LinearLayout mScreenDimRow;
     private TextView mScreenDimValue;
+    private View mScreenDimMinRow;
+    private SeekBar mScreenDimMin;
+    private TextView mScreenDimMinValue;
     private TextView mScreenNote;
 
     private boolean mUpdating;
@@ -157,27 +166,88 @@ public class LightingDialog extends Dialog {
 
         final LinearLayout container = (LinearLayout) mSpeed.getParent();
         final int index = container.indexOfChild(mSpeed) + 1;
-        mScreenRow = screenRow(R.string.lighting_screen_rate_title, index,
+
+        final SeekBlock breathMin = addSeekRow(container, index, R.string.lighting_breath_min_title);
+        mBreathMinRow = breathMin.row;
+        mBreathMin = breathMin.seekBar;
+        mBreathMinValue = breathMin.value;
+
+        final SeekBlock breathMax = addSeekRow(container, index + 1,
+                R.string.lighting_breath_max_title);
+        mBreathMaxRow = breathMax.row;
+        mBreathMax = breathMax.seekBar;
+        mBreathMaxValue = breathMax.value;
+
+        mScreenRow = screenRow(R.string.lighting_screen_rate_title, index + 2,
                 view -> cycleScreenRate());
         mScreenRateValue = (TextView) mScreenRow.getChildAt(1);
 
-        mScreenDelayRow = screenRow(R.string.lighting_screen_delay_title, index + 1,
+        mScreenDelayRow = screenRow(R.string.lighting_screen_delay_title, index + 3,
                 view -> cycleScreenDelay());
         mScreenDelayValue = (TextView) mScreenDelayRow.getChildAt(1);
 
-        mScreenBoostRow = screenRow(R.string.lighting_screen_boost_title, index + 2,
+        mScreenBoostRow = screenRow(R.string.lighting_screen_boost_title, index + 4,
                 view -> cycleScreenBoost());
         mScreenBoostValue = (TextView) mScreenBoostRow.getChildAt(1);
 
-        mScreenDimRow = screenRow(R.string.lighting_screen_dim_title, index + 3,
+        mScreenDimRow = screenRow(R.string.lighting_screen_dim_title, index + 5,
                 view -> toggleScreenDim());
         mScreenDimValue = (TextView) mScreenDimRow.getChildAt(1);
+
+        final SeekBlock dimMin = addSeekRow(container, index + 6,
+                R.string.lighting_screen_dim_min_title);
+        mScreenDimMinRow = dimMin.row;
+        mScreenDimMin = dimMin.seekBar;
+        mScreenDimMinValue = dimMin.value;
 
         mScreenNote = new TextView(context);
         mScreenNote.setTextAppearance(context, R.style.AshFallDialogSecondary);
         mScreenNote.setText(R.string.lighting_screen_note);
         mScreenNote.setPadding(0, 0, 0, Ui.dp(context, 8));
-        container.addView(mScreenNote, index + 4);
+        container.addView(mScreenNote, index + 7);
+    }
+
+    private static final class SeekBlock {
+        final LinearLayout row;
+        final SeekBar seekBar;
+        final TextView value;
+
+        SeekBlock(LinearLayout row, SeekBar seekBar, TextView value) {
+            this.row = row;
+            this.seekBar = seekBar;
+            this.value = value;
+        }
+    }
+
+    /** Builds a titled percentage SeekBar row matching the XML brightness slider. */
+    private SeekBlock addSeekRow(LinearLayout container, int index, int titleRes) {
+        final Context context = getContext();
+        final LinearLayout block = new LinearLayout(context);
+        block.setOrientation(LinearLayout.VERTICAL);
+        block.setPadding(0, Ui.dp(context, 4), 0, 0);
+
+        final LinearLayout header = new LinearLayout(context);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+
+        final TextView title = new TextView(context);
+        title.setTextAppearance(context, R.style.AshFallSection);
+        title.setText(titleRes);
+        title.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView value = new TextView(context);
+        value.setTextAppearance(context, R.style.AshFallDialogPrimary);
+
+        header.addView(title);
+        header.addView(value);
+
+        final SeekBar seekBar = new SeekBar(context);
+        seekBar.setMax(100);
+
+        block.addView(header);
+        block.addView(seekBar);
+        container.addView(block, index);
+        return new SeekBlock(block, seekBar, value);
     }
 
     /** One tappable "title ... value" row in the Match screen block. */
@@ -428,6 +498,56 @@ public class LightingDialog extends Dialog {
             public void onStopTrackingTouch(SeekBar seekBar) {
             }
         });
+
+        bindPercentSlider(mBreathMin, mBreathMinValue, value -> {
+            if (value > Led.breathMax()) {
+                Led.setBreathMax(value);
+            }
+            Led.setBreathMin(value);
+            refresh();
+            notifyChanged();
+        });
+        bindPercentSlider(mBreathMax, mBreathMaxValue, value -> {
+            if (value < Led.breathMin()) {
+                Led.setBreathMin(value);
+            }
+            Led.setBreathMax(value);
+            refresh();
+            notifyChanged();
+        });
+        bindPercentSlider(mScreenDimMin, mScreenDimMinValue, value -> {
+            ScreenLedSync.setScreenDimMin(value);
+            notifyChanged();
+        });
+    }
+
+    private interface IntConsumer {
+        void accept(int value);
+    }
+
+    private void bindPercentSlider(SeekBar seekBar, TextView valueView, IntConsumer onChange) {
+        if (seekBar == null) {
+            return;
+        }
+        seekBar.setMax(100);
+        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                valueView.setText(getContext().getString(R.string.percent_value, progress));
+                if (!fromUser || mUpdating) {
+                    return;
+                }
+                onChange.accept(progress);
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar bar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar bar) {
+            }
+        });
     }
 
     private void refresh() {
@@ -466,14 +586,27 @@ public class LightingDialog extends Dialog {
             mSpeed.setProgress(Led.speed() - 1);
             mSpeedValue.setText(getContext().getString(
                     R.string.lighting_speed_summary, Led.speed()));
-            // Duo is animated by the daemon with led.speed as well (#100).
             // Match screen is a literal per-half average plus an optional
-            // delay, so led.speed no longer applies to it.
-            final boolean animated = Led.MODE_BREATHING.equals(mode)
-                    || Led.MODE_RAINBOW.equals(mode)
-                    || Led.MODE_DUO.equals(mode);
+            // delay, so led.speed does not apply to it.
+            final boolean breathing = Led.MODE_BREATHING.equals(mode);
+            final boolean animated = breathing || Led.MODE_RAINBOW.equals(mode);
             mSpeed.setEnabled(animated);
             mSpeed.setAlpha(animated ? 1f : 0.5f);
+
+            final int breathMin = Led.breathMin();
+            final int breathMax = Math.max(breathMin, Led.breathMax());
+            if (mBreathMinRow != null) {
+                mBreathMinRow.setVisibility(breathing ? View.VISIBLE : View.GONE);
+                mBreathMin.setProgress(breathMin);
+                mBreathMinValue.setText(getContext().getString(R.string.percent_value, breathMin));
+            }
+            if (mBreathMaxRow != null) {
+                mBreathMaxRow.setVisibility(breathing ? View.VISIBLE : View.GONE);
+                mBreathMax.setProgress(breathMax);
+                mBreathMaxValue.setText(getContext().getString(R.string.percent_value, breathMax));
+            }
+
+            final boolean dimEnabled = ScreenLedSync.screenDim();
             if (mScreenRow != null) {
                 mScreenRow.setVisibility(screen ? View.VISIBLE : View.GONE);
             }
@@ -482,6 +615,15 @@ public class LightingDialog extends Dialog {
             }
             if (mScreenBoostRow != null) {
                 mScreenBoostRow.setVisibility(screen ? View.VISIBLE : View.GONE);
+            }
+            if (mScreenDimRow != null) {
+                mScreenDimRow.setVisibility(screen ? View.VISIBLE : View.GONE);
+            }
+            if (mScreenDimMinRow != null) {
+                mScreenDimMinRow.setVisibility(screen && dimEnabled ? View.VISIBLE : View.GONE);
+                final int dimMin = ScreenLedSync.screenDimMin();
+                mScreenDimMin.setProgress(dimMin);
+                mScreenDimMinValue.setText(getContext().getString(R.string.percent_value, dimMin));
             }
             if (mScreenNote != null) {
                 mScreenNote.setVisibility(screen ? View.VISIBLE : View.GONE);
@@ -499,6 +641,11 @@ public class LightingDialog extends Dialog {
             if (mScreenDimValue != null) {
                 mScreenDimValue.setText(dimLabel());
             }
+            final Window window = getWindow();
+            if (window != null && window.getDecorView().getHeight() > 0) {
+                Ui.fitDialog(window, findViewById(R.id.qs_lighting_root),
+                        findViewById(R.id.qs_lighting_scroll), 0f);
+            }
         } finally {
             mUpdating = false;
         }
@@ -510,9 +657,6 @@ public class LightingDialog extends Dialog {
         }
         if (checkedId == R.id.qs_effect_rainbow) {
             return Led.MODE_RAINBOW;
-        }
-        if (checkedId == R.id.qs_effect_duo) {
-            return Led.MODE_DUO;
         }
         if (mEffectScreen != null && checkedId == mEffectScreen.getId()) {
             return Led.MODE_SCREEN;
@@ -526,8 +670,6 @@ public class LightingDialog extends Dialog {
                 return R.id.qs_effect_breathing;
             case Led.MODE_RAINBOW:
                 return R.id.qs_effect_rainbow;
-            case Led.MODE_DUO:
-                return R.id.qs_effect_duo;
             case Led.MODE_SCREEN:
                 return mEffectScreen != null ? mEffectScreen.getId() : R.id.qs_effect_static;
             case Led.MODE_STATIC:

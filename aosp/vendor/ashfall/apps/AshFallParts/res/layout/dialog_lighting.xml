@@ -210,12 +210,6 @@
                     android:layout_width="match_parent"
                     android:layout_height="40dp"
                     android:text="@string/lighting_effect_rainbow" />
-
-                <RadioButton
-                    android:id="@+id/qs_effect_duo"
-                    android:layout_width="match_parent"
-                    android:layout_height="40dp"
-                    android:text="@string/lighting_effect_duo" />
             </RadioGroup>
 
             <LinearLayout

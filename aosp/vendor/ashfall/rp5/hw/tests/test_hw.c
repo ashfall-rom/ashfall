@@ -701,8 +701,7 @@ static void test_led_colour(void)
     CHECK(!led_parse_colour("ff20", &colour));
     CHECK(!led_parse_colour("gggggg", &colour));
 
-    CHECK(led_parse_mode("duo", &set.mode));
-    CHECK_EQ(set.mode, LED_MODE_DUO);
+    CHECK(!led_parse_mode("duo", &set.mode));
     CHECK(!led_parse_mode("disco", &set.mode));
     CHECK(!strcmp(led_mode_name(LED_MODE_BREATHING), "breathing"));
 }
@@ -756,29 +755,11 @@ static void test_led_effects(void)
     CHECK_EQ(frame[1].r, 0);
     CHECK_EQ(frame[1].b, 255);
 
-    /* duo: both sticks show the interpolated colour; at phase 0 it is the
-     * left colour, half a period later the right colour. */
-    led.settings.mode = LED_MODE_DUO;
-    led.settings.speed = 5; /* period 15000 ms / 5 = 3000 ms */
-    led.settings.left = (rgb_t){255, 0, 0};
-    led.settings.right = (rgb_t){0, 0, 255};
-    led_frame(&led, 0, frame);
-    CHECK_EQ(frame[0].r, 255);
-    CHECK_EQ(frame[0].b, 0);
-    CHECK(!memcmp(&frame[0], &frame[1], sizeof(frame[0])));
-    led_frame(&led, 750, frame);
-    CHECK(frame[0].r >= 127 && frame[0].r <= 128);
-    CHECK(frame[0].b >= 127 && frame[0].b <= 128);
-    led_frame(&led, 1500, frame);
-    CHECK_EQ(frame[0].r, 0); /* half a period later: the right colour */
-    CHECK_EQ(frame[0].b, 255);
-    led_frame(&led, 3000, frame);
-    CHECK_EQ(frame[0].r, 255); /* a full period wraps back */
-
-    /* breathing stays between 2 % (gamma curve floor) and 100 % of the
-     * gamma-decoded base colour (200 -> 142), and is smooth rather than a
-     * bare cosine. */
+    /* breathing stays between breath_min (2 % default) and breath_max (100 %
+     * default) of the gamma-decoded base colour (200 -> 142), and is smooth
+     * rather than a bare cosine. */
     led.settings.mode = LED_MODE_BREATHING;
+    led.settings.speed = 5;
     led.settings.left = (rgb_t){200, 200, 200};
     led.settings.right = (rgb_t){200, 200, 200};
     for (int t = 0; t <= 2400; t += 5) {
@@ -786,6 +767,25 @@ static void test_led_effects(void)
         CHECK(frame[0].r >= 2);
         CHECK(frame[0].r <= 142);
     }
+
+    /* custom breathing min/max bounds (25 % .. 50 % of 255 -> 64 .. 128) */
+    led.settings.left = (rgb_t){255, 255, 255};
+    led.settings.right = (rgb_t){255, 255, 255};
+    led.settings.breath_min = 25;
+    led.settings.breath_max = 50;
+    led_frame(&led, 0, frame);
+    CHECK_EQ(frame[0].r, 64);
+    led_frame(&led, 1200, frame);
+    CHECK_EQ(frame[0].r, 128);
+    /* inverted bounds clamp/swap safely */
+    led.settings.breath_min = 50;
+    led.settings.breath_max = 25;
+    led_frame(&led, 0, frame);
+    CHECK_EQ(frame[0].r, 64);
+    led_frame(&led, 1200, frame);
+    CHECK_EQ(frame[0].r, 128);
+    led_settings_default(&led.settings);
+    led.settings.brightness = 100;
 
     /* rainbow at t=0 is pure red, a third of the (3x slower) period later
      * pure green: speed 5 -> 54 000/5 = 10 800 ms per turn. */

@@ -31,7 +31,6 @@ typedef enum {
     LED_MODE_STATIC,
     LED_MODE_BREATHING,
     LED_MODE_RAINBOW,
-    LED_MODE_DUO,
 } led_mode;
 
 typedef struct {
@@ -40,7 +39,9 @@ typedef struct {
     rgb_t right;
     bool sync;       /* right follows the left colour */
     int brightness;  /* 0..100 */
-    int speed;       /* 1..10, breathing/rainbow/duo */
+    int speed;       /* 1..10, breathing/rainbow */
+    int breath_min;  /* 0..100, breathing trough (% of brightness) */
+    int breath_max;  /* 0..100, breathing peak (% of brightness) */
     /* ashfall.ui.led_override: final colours (intensity already applied),
      * left/right; overrides the mode/colour/brightness while valid. */
     bool override_valid;

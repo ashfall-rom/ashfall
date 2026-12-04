@@ -16,15 +16,22 @@
 
 package org.ashfall.parts.ui;
 
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.drawable.Drawable;
+import android.text.TextUtils;
 import android.util.TypedValue;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.widget.BaseAdapter;
 import android.widget.ImageView;
+import android.widget.RadioButton;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -143,44 +150,202 @@ public final class Ui {
         return modeName(context, preset.mode);
     }
 
+    public interface PresetIconListener {
+        void onIconSelected(@NonNull String iconKey);
+    }
+
+    public static final class PresetIconOption {
+        public final String key;
+        public final int drawableRes;
+        public final int labelRes;
+
+        PresetIconOption(String key, int drawableRes, int labelRes) {
+            this.key = key;
+            this.drawableRes = drawableRes;
+            this.labelRes = labelRes;
+        }
+    }
+
+    public static final PresetIconOption[] PRESET_ICONS = {
+            new PresetIconOption("custom", R.drawable.ic_preset_custom, R.string.preset_icon_custom),
+            new PresetIconOption("quiet", R.drawable.ic_preset_quiet, R.string.preset_icon_quiet),
+            new PresetIconOption("balanced", R.drawable.ic_preset_balanced, R.string.preset_icon_balanced),
+            new PresetIconOption("performance", R.drawable.ic_preset_performance, R.string.preset_icon_performance),
+            new PresetIconOption("low_power", R.drawable.ic_preset_low_power, R.string.preset_icon_low_power),
+            new PresetIconOption("manual", R.drawable.ic_preset_manual, R.string.preset_icon_manual),
+            new PresetIconOption("smart", R.drawable.ic_preset_smart, R.string.preset_icon_smart),
+            new PresetIconOption("curve", R.drawable.ic_preset_curve, R.string.preset_icon_curve),
+            new PresetIconOption("fan", R.drawable.ic_ashfall_fan, R.string.preset_icon_fan),
+            new PresetIconOption("power", R.drawable.ic_ashfall_power, R.string.preset_icon_power),
+            new PresetIconOption("gaming", R.drawable.ic_gamepad, R.string.preset_icon_gaming),
+            new PresetIconOption("cpu", R.drawable.ic_preset_cpu_prime, R.string.preset_icon_cpu),
+            new PresetIconOption("gpu", R.drawable.ic_preset_gpu, R.string.preset_icon_gpu),
+            new PresetIconOption("lighting", R.drawable.ic_ashfall_lighting, R.string.preset_icon_lighting),
+            new PresetIconOption("memory", R.drawable.ic_ashfall_memory, R.string.preset_icon_memory),
+    };
+
+    @Nullable
+    private static PresetIconOption findPresetIcon(@Nullable String key) {
+        if (TextUtils.isEmpty(key)) {
+            return null;
+        }
+        for (PresetIconOption option : PRESET_ICONS) {
+            if (option.key.equals(key)) {
+                return option;
+            }
+        }
+        return null;
+    }
+
+    /** Default icon key for a Fan preset id. */
+    @NonNull
+    public static String defaultFanPresetIconKey(@Nullable String id) {
+        if (id == null) {
+            return "custom";
+        }
+        switch (id) {
+            case PresetStore.ID_QUIET:
+                return "quiet";
+            case PresetStore.ID_BALANCED:
+                return "balanced";
+            case PresetStore.ID_MAX:
+                return "performance";
+            case PresetStore.ID_MANUAL:
+                return "manual";
+            case PresetStore.ID_SMART:
+                return "smart";
+            default:
+                return "custom";
+        }
+    }
+
+    /** Default icon key for a Power preset id. */
+    @NonNull
+    public static String defaultPowerPresetIconKey(@Nullable String id) {
+        if (id == null) {
+            return "custom";
+        }
+        switch (id) {
+            case PowerPresetStore.ID_LOW_POWER:
+                return "low_power";
+            case PowerPresetStore.ID_BALANCED:
+                return "balanced";
+            case PowerPresetStore.ID_PERFORMANCE:
+                return "performance";
+            default:
+                return "custom";
+        }
+    }
+
+    @NonNull
+    public static String effectiveFanIconKey(@Nullable Preset preset) {
+        if (preset == null) {
+            return "custom";
+        }
+        final PresetIconOption chosen = findPresetIcon(preset.icon);
+        return chosen != null ? chosen.key : defaultFanPresetIconKey(preset.id);
+    }
+
+    @NonNull
+    public static String effectivePowerIconKey(@Nullable PowerPreset preset) {
+        if (preset == null) {
+            return "custom";
+        }
+        final PresetIconOption chosen = findPresetIcon(preset.icon);
+        return chosen != null ? chosen.key : defaultPowerPresetIconKey(preset.id);
+    }
+
+    public static int presetIconDrawable(@Nullable String key) {
+        final PresetIconOption option = findPresetIcon(key);
+        return option != null ? option.drawableRes : R.drawable.ic_preset_custom;
+    }
+
+    @NonNull
+    public static String presetIconLabel(@NonNull Context context, @Nullable String key) {
+        final PresetIconOption option = findPresetIcon(key);
+        return context.getString(option != null ? option.labelRes : R.string.preset_icon_custom);
+    }
+
     /** Returns the monochrome vector icon resource for a Fan preset. */
     public static int fanPresetIcon(@Nullable Preset preset) {
-        if (preset == null || !preset.builtin) {
+        if (preset == null) {
             return R.drawable.ic_preset_custom;
         }
-        switch (preset.id) {
-            case PresetStore.ID_OFF:
-                return R.drawable.ic_preset_off;
-            case PresetStore.ID_QUIET:
-                return R.drawable.ic_preset_quiet;
-            case PresetStore.ID_BALANCED:
-                return R.drawable.ic_preset_balanced;
-            case PresetStore.ID_MAX:
-                return R.drawable.ic_preset_performance;
-            case PresetStore.ID_MANUAL:
-                return R.drawable.ic_preset_manual;
-            case PresetStore.ID_SMART:
-                return R.drawable.ic_preset_smart;
-            default:
-                return R.drawable.ic_preset_custom;
+        if (PresetStore.ID_OFF.equals(preset.id)) {
+            return R.drawable.ic_preset_off;
         }
+        return presetIconDrawable(effectiveFanIconKey(preset));
     }
 
     /** Returns the monochrome vector icon resource for a Power preset. */
     public static int powerPresetIcon(@Nullable PowerPreset preset) {
-        if (preset == null || !preset.builtin) {
+        if (preset == null) {
             return R.drawable.ic_preset_custom;
         }
-        switch (preset.id) {
-            case PowerPresetStore.ID_LOW_POWER:
-                return R.drawable.ic_preset_low_power;
-            case PowerPresetStore.ID_BALANCED:
-                return R.drawable.ic_preset_balanced;
-            case PowerPresetStore.ID_PERFORMANCE:
-                return R.drawable.ic_preset_performance;
-            default:
-                return R.drawable.ic_preset_custom;
+        return presetIconDrawable(effectivePowerIconKey(preset));
+    }
+
+    @Nullable
+    public static Drawable tintedPresetIcon(@NonNull Context context, int drawableRes) {
+        final Drawable drawable = context.getDrawable(drawableRes);
+        if (drawable == null) {
+            return null;
         }
+        final Drawable mutated = drawable.mutate();
+        final int tint = themeColor(context, android.R.attr.colorControlNormal);
+        if (tint != 0) {
+            mutated.setTint(tint);
+        }
+        return mutated;
+    }
+
+    /** Opens a single-choice icon picker dialog with icon previews. */
+    public static void showPresetIconDialog(@NonNull Context context,
+            @Nullable String currentKey, @NonNull PresetIconListener listener) {
+        final String effective = findPresetIcon(currentKey) != null ? currentKey : "custom";
+        final int tint = themeColor(context, android.R.attr.colorControlNormal);
+        final LayoutInflater inflater = LayoutInflater.from(context);
+        final BaseAdapter adapter = new BaseAdapter() {
+            @Override
+            public int getCount() {
+                return PRESET_ICONS.length;
+            }
+
+            @Override
+            public PresetIconOption getItem(int position) {
+                return PRESET_ICONS[position];
+            }
+
+            @Override
+            public long getItemId(int position) {
+                return position;
+            }
+
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                final View row = convertView != null ? convertView
+                        : inflater.inflate(R.layout.item_preset_icon, parent, false);
+                final PresetIconOption option = PRESET_ICONS[position];
+                final ImageView icon = row.findViewById(R.id.preset_icon_choice_icon);
+                final TextView label = row.findViewById(R.id.preset_icon_choice_label);
+                final RadioButton radio = row.findViewById(R.id.preset_icon_choice_radio);
+                icon.setImageResource(option.drawableRes);
+                if (tint != 0) {
+                    icon.setImageTintList(ColorStateList.valueOf(tint));
+                }
+                label.setText(option.labelRes);
+                radio.setChecked(option.key.equals(effective));
+                return row;
+            }
+        };
+        new AlertDialog.Builder(context)
+                .setTitle(R.string.preset_icon_dialog_title)
+                .setAdapter(adapter, (dialog, which) -> {
+                    dialog.dismiss();
+                    listener.onIconSelected(PRESET_ICONS[which].key);
+                })
+                .setNegativeButton(R.string.cancel, null)
+                .show();
     }
 
     /** Formats enabled Power preset boost flags for tabular rows and overviews. */
@@ -256,8 +421,6 @@ public final class Ui {
                 return context.getString(R.string.lighting_effect_breathing);
             case Led.MODE_RAINBOW:
                 return context.getString(R.string.lighting_effect_rainbow);
-            case Led.MODE_DUO:
-                return context.getString(R.string.lighting_effect_duo);
             case Led.MODE_SCREEN:
                 return context.getString(R.string.lighting_effect_screen);
             case Led.MODE_STATIC:
