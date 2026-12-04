@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AshFall Horizontal Lock icon (clean-room): a landscape display frame with a
+     centered padlock. 24dp, single colour, tinted by the consumer. 960 viewport. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960">
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="72"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M180.00,260.00H780.00A64.00,64.00 0 0 1 844.00,324.00V636.00A64.00,64.00 0 0 1 780.00,700.00H180.00A64.00,64.00 0 0 1 116.00,636.00V324.00A64.00,64.00 0 0 1 180.00,260.00Z" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="60"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M400.00,460.00V420.00A80.00,80.00 0 0 1 560.00,420.00V460.00" />
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M384.00,456.00H576.00A28.00,28.00 0 0 1 604.00,484.00V580.00A28.00,28.00 0 0 1 576.00,608.00H384.00A28.00,28.00 0 0 1 356.00,580.00V484.00A28.00,28.00 0 0 1 384.00,456.00Z" />
+</vector>

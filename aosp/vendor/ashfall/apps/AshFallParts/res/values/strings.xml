@@ -424,6 +424,7 @@
     <string name="tile_lighting">Lighting</string>
     <string name="tile_power">Power</string>
     <string name="tile_fusion">Fusion</string>
+    <string name="tile_horizontal_lock">Horizontal lock</string>
     <string name="tile_fan_dialog_title">Fan</string>
     <string name="tile_fan_dialog_subtitle">%1$s · %2$d °C</string>
     <string name="tile_lighting_dialog_title">Lighting</string>

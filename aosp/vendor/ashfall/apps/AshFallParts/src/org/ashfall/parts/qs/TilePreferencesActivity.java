@@ -20,6 +20,7 @@ import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.os.Bundle;
+import android.provider.Settings;
 
 import androidx.annotation.Nullable;
 
@@ -43,6 +44,13 @@ public class TilePreferencesActivity extends Activity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         final ComponentName tile = getIntent().getParcelableExtra(Intent.EXTRA_COMPONENT_NAME);
+        if (tile != null && tile.getClassName() != null
+                && tile.getClassName().contains("HorizontalLock")) {
+            startActivity(new Intent(Settings.ACTION_DISPLAY_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            finish();
+            return;
+        }
         final Class<?> target;
         if (tile != null && tile.getClassName() != null
                 && tile.getClassName().contains("Lighting")) {
