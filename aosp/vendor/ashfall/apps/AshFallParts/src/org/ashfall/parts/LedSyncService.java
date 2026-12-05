@@ -34,6 +34,8 @@ import android.widget.Toast;
 
 import androidx.core.content.ContextCompat;
 
+import org.ashfall.parts.hw.Displays;
+import org.ashfall.parts.hw.Dock;
 import org.ashfall.parts.hw.Led;
 import org.ashfall.parts.ui.ScreenLedSync;
 
@@ -220,7 +222,8 @@ public class LedSyncService extends Service implements DisplayManager.DisplayLis
             stopSelf();
             return;
         }
-        final boolean want = !suspended() && screenOn();
+        final boolean dockedLedOff = Displays.isDocked(this) && Dock.ledOff();
+        final boolean want = !suspended() && !dockedLedOff && screenOn();
         if (want) {
             if (mSync != null && !mSync.isRunning()) {
                 // start(true): when this is a wake that missed the display
@@ -236,8 +239,8 @@ public class LedSyncService extends Service implements DisplayManager.DisplayLis
                     return;
                 }
             }
-        } else if (suspended()) {
-            // The tester owns the rings: clear our override as before.
+        } else if (suspended() || dockedLedOff) {
+            // The tester or dock-LED-off setting owns the rings: clear our override.
             if (mSync != null && mSync.isRunning()) {
                 mSync.stop();
             }
@@ -246,7 +249,7 @@ public class LedSyncService extends Service implements DisplayManager.DisplayLis
             // debounce so the configured colour never flashes before off.
             mSync.pauseForScreenOff();
         }
-        if (screenOn()) {
+        if (screenOn() && !dockedLedOff) {
             mHandler.postDelayed(mSupervise, SUPERVISE_MS);
         } else {
             /* Panel off (#233): the sampler is paused and every input that can
@@ -303,7 +306,8 @@ public class LedSyncService extends Service implements DisplayManager.DisplayLis
             return false;
         }
         final Display display = displays.getDisplay(Display.DEFAULT_DISPLAY);
-        return display != null && display.getState() == Display.STATE_ON;
+        final boolean internalOn = display != null && display.getState() == Display.STATE_ON;
+        return internalOn || Displays.hasAwakeExternal(this);
     }
 
     private void createChannel() {

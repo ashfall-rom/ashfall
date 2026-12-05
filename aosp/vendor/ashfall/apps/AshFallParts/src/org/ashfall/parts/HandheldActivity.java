@@ -53,9 +53,11 @@ public class HandheldActivity extends PartsActivity {
         private Preference mControllerRow;
         private Preference mPowerRow;
         private Preference mMemoryRow;
+        private Preference mDockingRow;
         private ControllerSummary mControllerSummary;
         private PowerSummary mPowerSummary;
         private MemorySummary mMemorySummary;
+        private DockSummary mDockSummary;
         private final Handler mHandler = new Handler(Looper.getMainLooper());
         private final Runnable mTick = new Runnable() {
             @Override
@@ -127,6 +129,17 @@ public class HandheldActivity extends PartsActivity {
             mMemorySummary = new MemorySummary(requireContext());
             category.addPreference(mMemoryRow);
 
+            mDockingRow = new Preference(requireContext());
+            mDockingRow.setKey("home_docking");
+            mDockingRow.setTitle(R.string.docking_title);
+            mDockingRow.setIcon(R.drawable.ic_ashfall_docking);
+            mDockingRow.setOnPreferenceClickListener(preference -> {
+                startActivity(new Intent(requireContext(), DockingActivity.class));
+                return true;
+            });
+            mDockSummary = new DockSummary(requireContext());
+            category.addPreference(mDockingRow);
+
             final Preference note = new Preference(requireContext());
             note.setKey("home_note");
             note.setSelectable(false);
@@ -171,6 +184,7 @@ public class HandheldActivity extends PartsActivity {
             mControllerRow.setSummary(mControllerSummary.provideSummary(mControllerRow));
             mPowerRow.setSummary(mPowerSummary.provideSummary(mPowerRow));
             mMemoryRow.setSummary(mMemorySummary.provideSummary(mMemoryRow));
+            mDockingRow.setSummary(mDockSummary.provideSummary());
         }
     }
 }

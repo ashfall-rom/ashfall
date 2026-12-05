@@ -23,46 +23,20 @@ import android.view.Display;
 import java.lang.reflect.Method;
 
 /**
- * Which display the external-display gamepad pointer may target (#131, #237).
+ * Physical external (docked USB-C DP/HDMI) display detection.
  *
- * <p>This is the single gate for the pointer: the Fusion QS dialog uses it to
- * enable the switch, and {@code PointerService} uses it to switch the pointer
- * off when the display goes away.  It must answer "is a physical secondary
- * display attached and awake?", not "is there any other display?".
+ * <p>On RP5, displayId 2 ({@code port=130}, {@code TYPE_INTERNAL},
+ * {@code lt9611_720p_video}) is an always-present internal panel node that enters
+ * {@code STATE_ON} whenever the device wakes even with no dock plugged in.
+ * Real external monitors attached via USB-C DisplayPort report
+ * {@code Display.TYPE_EXTERNAL}, so requiring {@code TYPE_EXTERNAL} avoids
+ * false positives while undocked.
  *
- * <p>The predicate:
- * <ul>
- *   <li>not the default display (the internal panel is never a target);</li>
- *   <li>{@link Display#STATE_ON} - a connected but powered-off DP/HDMI sink has
- *       no cursor surface (the RP5's port-130 display idles in
- *       {@code STATE_OFF} when nothing is plugged in);</li>
- *   <li>{@link Display#FLAG_PRIVATE} clear - every app-created virtual display
- *       (including the *Match screen* capture surface in
- *       {@code ui/ScreenLedSync.java}) and every overlay display is private to
- *       its creator.  This is what keeps #237 fixed: the LED capture display is
- *       a private {@code TYPE_VIRTUAL} surface and no longer enables the
- *       switch;</li>
- *   <li>the platform type is not {@code TYPE_VIRTUAL}, {@code TYPE_OVERLAY} or
- *       {@code TYPE_WIFI}, when it can be read.  {@code TYPE_UNKNOWN} is
- *       accepted: the type is advisory here, not a requirement (see below).
- *       The constants and {@code Display.getType()} are @removed from the API 36
- *       SDK stubs (both builds must compile, the product build uses
- *       {@code platform_apis}), so they are resolved reflectively once; if that
- *       fails, the flags above decide instead.</li>
- * </ul>
- *
- * <p><b>Why there is no {@code FLAG_PRESENTATION} / {@code TYPE_EXTERNAL}
- * requirement</b> (device evidence, #237): the RP5's secondary display is
- * displayId 2, 1280x720, port 130, and {@code dumpsys display} reports
- * {@code type INTERNAL} with
- * {@code FLAG_ALLOWED_TO_BE_DEFAULT_DISPLAY|FLAG_ROTATES_WITH_CONTENT|
- * FLAG_SECURE|FLAG_SUPPORTS_PROTECTED_BUFFERS|FLAG_TRUSTED} - no
- * {@code FLAG_PRESENTATION} and not {@code TYPE_EXTERNAL}.  The vendor display
- * config declares the DP sink as an internal port, so an AOSP-shaped
- * "external presentation display" test would disable the pointer on the one
- * device it exists for.  The DP sink is therefore identified by "a second,
- * awake, non-private, non-virtual display", and the strict virtual/overlay
- * exclusion is kept.
+ * <p>{@link #isDocked(Context)} deliberately ignores {@code Display#getState()}
+ * so that locking or turning off displays while docked still counts as docked
+ * (allowing gamepad pointer mode and dock presets to persist until physically
+ * unplugged). {@link #hasAwakeExternal(Context)} checks for an actively lit
+ * external display ({@code STATE_ON}).
  */
 public final class Displays {
 
@@ -72,53 +46,72 @@ public final class Displays {
     /** {@code Display.getType()}, or null when the platform does not expose it. */
     private static final Method GET_TYPE = lookup();
 
-    /* Display.T* constants: reflectively where available, documented values
-     * otherwise.  Values are stable ABI (TYPE_WIFI = 3, TYPE_OVERLAY = 4,
-     * TYPE_VIRTUAL = 5). */
-    private static final int TYPE_WIFI = constant("TYPE_WIFI", 3);
-    private static final int TYPE_OVERLAY = constant("TYPE_OVERLAY", 4);
-    private static final int TYPE_VIRTUAL = constant("TYPE_VIRTUAL", 5);
+    private static final int TYPE_UNKNOWN = 0;
+    private static final int TYPE_EXTERNAL = constant("TYPE_EXTERNAL", 2);
 
-    /** True when a physical, awake secondary display is attached. */
+    /**
+     * True when a physical external display is attached (even if asleep/locked).
+     * Used by the gamepad pointer toggle/service and dock state tracking so
+     * locking the screen does not drop dock state or disable pointer mode.
+     */
     public static boolean hasExternal(Context context) {
+        return isDocked(context);
+    }
+
+    /** True when a physical external display ({@code TYPE_EXTERNAL}) is attached. */
+    public static boolean isDocked(Context context) {
+        return findExternal(context, false);
+    }
+
+    /** True when a physical external display is attached and currently {@code STATE_ON}. */
+    public static boolean hasAwakeExternal(Context context) {
+        return findExternal(context, true);
+    }
+
+    /** True when {@code display} represents a physical external monitor. */
+    public static boolean isExternal(Display display) {
+        return isExternalDisplay(display, false);
+    }
+
+    private static boolean findExternal(Context context, boolean requireAwake) {
         final DisplayManager manager = displayManager(context);
         if (manager == null) {
             return false;
         }
-        // Not DISPLAY_CATEGORY_PRESENTATION: the RP5's DP sink does not carry
-        // FLAG_PRESENTATION, so that category would be empty there.
         for (Display display : manager.getDisplays()) {
-            if (isExternal(display)) {
+            if (isExternalDisplay(display, requireAwake)) {
                 return true;
             }
         }
         return false;
     }
 
-    /** The predicate for one display; see the class documentation. */
-    public static boolean isExternal(Display display) {
+    private static boolean isExternalDisplay(Display display, boolean requireAwake) {
         if (display == null || display.getDisplayId() == Display.DEFAULT_DISPLAY) {
-            return false;
-        }
-        if (display.getState() != Display.STATE_ON) {
             return false;
         }
         if ((display.getFlags() & Display.FLAG_PRIVATE) != 0) {
             return false;
         }
+        if (requireAwake && display.getState() != Display.STATE_ON) {
+            return false;
+        }
         final int type = type(display);
-        return type != TYPE_VIRTUAL && type != TYPE_OVERLAY && type != TYPE_WIFI;
+        if (type != TYPE_UNKNOWN) {
+            return type == TYPE_EXTERNAL;
+        }
+        return (display.getFlags() & Display.FLAG_PRESENTATION) != 0;
     }
 
     private static int type(Display display) {
         if (GET_TYPE == null) {
-            return 0; /* TYPE_UNKNOWN: accepted */
+            return TYPE_UNKNOWN;
         }
         try {
             final Object value = GET_TYPE.invoke(display);
-            return value instanceof Integer ? (Integer) value : 0;
+            return value instanceof Integer ? (Integer) value : TYPE_UNKNOWN;
         } catch (Throwable t) {
-            return 0;
+            return TYPE_UNKNOWN;
         }
     }
 

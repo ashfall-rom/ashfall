@@ -35,6 +35,13 @@ public final class Prefs {
     private static final String KEY_LED_LAST_MODE = "led_last_mode";
     private static final String KEY_LED_TARGET = "led_target";
     private static final String KEY_ADVANCED = "advanced_unlocked";
+    private static final String KEY_DOCK_FAN_PRESET = "dock_fan_preset";
+    private static final String KEY_UNDOCK_FAN_PRESET = "undock_fan_preset";
+    private static final String KEY_DOCK_POWER_PRESET = "dock_power_preset";
+    private static final String KEY_UNDOCK_POWER_PRESET = "undock_power_preset";
+    private static final String KEY_DOCK_WAS_DOCKED = "dock_was_docked";
+    private static final String KEY_DOCK_LAST_FAN_PRESET = "dock_last_fan_preset";
+    private static final String KEY_DOCK_LAST_POWER_PRESET = "dock_last_power_preset";
 
     private Prefs() {
     }
@@ -83,5 +90,61 @@ public final class Prefs {
 
     public static void setAdvancedUnlocked(Context context, boolean unlocked) {
         prefs(context).edit().putBoolean(KEY_ADVANCED, unlocked).apply();
+    }
+
+    public static String dockFanPreset(Context context) {
+        return prefs(context).getString(KEY_DOCK_FAN_PRESET, "");
+    }
+
+    public static void setDockFanPreset(Context context, String id) {
+        prefs(context).edit().putString(KEY_DOCK_FAN_PRESET, id != null ? id : "").apply();
+    }
+
+    public static String undockFanPreset(Context context) {
+        return prefs(context).getString(KEY_UNDOCK_FAN_PRESET, "");
+    }
+
+    public static void setUndockFanPreset(Context context, String id) {
+        prefs(context).edit().putString(KEY_UNDOCK_FAN_PRESET, id != null ? id : "").apply();
+    }
+
+    public static String dockPowerPreset(Context context) {
+        return prefs(context).getString(KEY_DOCK_POWER_PRESET, "");
+    }
+
+    public static void setDockPowerPreset(Context context, String id) {
+        prefs(context).edit().putString(KEY_DOCK_POWER_PRESET, id != null ? id : "").apply();
+    }
+
+    public static String undockPowerPreset(Context context) {
+        return prefs(context).getString(KEY_UNDOCK_POWER_PRESET, "");
+    }
+
+    public static void setUndockPowerPreset(Context context, String id) {
+        prefs(context).edit().putString(KEY_UNDOCK_POWER_PRESET, id != null ? id : "").apply();
+    }
+
+    public static boolean dockWasDocked(Context context) {
+        return prefs(context).getBoolean(KEY_DOCK_WAS_DOCKED, false);
+    }
+
+    public static void setDockWasDocked(Context context, boolean docked) {
+        prefs(context).edit().putBoolean(KEY_DOCK_WAS_DOCKED, docked).apply();
+    }
+
+    public static String dockLastFanPreset(Context context) {
+        return prefs(context).getString(KEY_DOCK_LAST_FAN_PRESET, "");
+    }
+
+    public static void setDockLastFanPreset(Context context, String id) {
+        prefs(context).edit().putString(KEY_DOCK_LAST_FAN_PRESET, id != null ? id : "").apply();
+    }
+
+    public static String dockLastPowerPreset(Context context) {
+        return prefs(context).getString(KEY_DOCK_LAST_POWER_PRESET, "");
+    }
+
+    public static void setDockLastPowerPreset(Context context, String id) {
+        prefs(context).edit().putString(KEY_DOCK_LAST_POWER_PRESET, id != null ? id : "").apply();
     }
 }

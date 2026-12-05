@@ -40,11 +40,13 @@
     <uses-permission android:name="android.permission.SET_ORIENTATION" />
 
     <application
+        android:name=".AshFallApp"
         android:allowBackup="false"
         android:defaultToDeviceProtectedStorage="true"
         android:directBootAware="true"
         android:icon="@drawable/ic_ashfall"
         android:label="@string/app_name"
+        android:persistent="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.AshFall.Settings">
 
@@ -164,6 +166,13 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="true"
             android:label="@string/memory_title"
+            android:theme="@style/Theme.AshFall.Settings" />
+
+        <activity
+            android:name=".DockingActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="true"
+            android:label="@string/docking_title"
             android:theme="@style/Theme.AshFall.Settings" />
 
         <activity

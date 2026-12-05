@@ -58,6 +58,9 @@ _Static_assert(HWD_VALUE_WATCH_MAX >= FAN_CURVE_MAX_LEN + 1,
 #define PROP_UI_FAN_PREVIEW "ashfall.ui.fan_preview_curve"
 #define PROP_UI_LED_OVERRIDE "ashfall.ui.led_override"
 #define PROP_UI_LED_OVERRIDE_LIVE "ashfall.ui.led_override_live"
+#define PROP_UI_DOCKED "ashfall.ui.docked"
+#define PROP_UI_DOCK_ACTIVE "ashfall.ui.dock_active"
+#define PROP_DOCK_LED_OFF "persist.ashfall.dock.led_off"
 
 #define PROP_PERF_OVERRIDE "ashfall.perf.throttle_override"
 #define PROP_PERF_PERMANENT "persist.ashfall.perf.throttle_override_permanent"
@@ -847,6 +850,10 @@ int main(void)
     int last_temp = -1;
     bool force_led = true;
     bool screen_on = screen_is_on();
+    bool dock_active = prop_get_bool(PROP_UI_DOCK_ACTIVE, false);
+    bool dock_led_suppress = prop_get_bool(PROP_UI_DOCKED, false) &&
+                             prop_get_bool(PROP_DOCK_LED_OFF, false);
+    bool device_active = screen_on || dock_active;
     bool led_want_on = false;
     bool fan_live = fan_ui_visible();
     bool power_live = prop_get_bool(PROP_UI_POWER_LIVE, false);
@@ -930,7 +937,7 @@ int main(void)
     }
     last_temp = thermal_hottest_tenths(&thermal);
     next_thermal_ms = now + THERMAL_SWEEP_MS;
-    fan_control_tick(&fan, last_temp, now, screen_on);
+    fan_control_tick(&fan, last_temp, now, device_active);
     next_fan_ms = now + FAN_SAMPLE_MS;
     publish_status(&fan, last_temp, &status, &next_status_ms, now,
                    hwd_status_interval_ms(fan_live, power_live));
@@ -1128,6 +1135,23 @@ int main(void)
                 }
             }
         }
+        {
+            bool cur_dock_active = prop_get_bool(PROP_UI_DOCK_ACTIVE, false);
+            bool cur_dock_led_suppress =
+                prop_get_bool(PROP_UI_DOCKED, false) &&
+                prop_get_bool(PROP_DOCK_LED_OFF, false);
+
+            if (cur_dock_active != dock_active ||
+                cur_dock_led_suppress != dock_led_suppress) {
+                if (cur_dock_active && !dock_active)
+                    next_status_ms = 0;
+                dock_active = cur_dock_active;
+                dock_led_suppress = cur_dock_led_suppress;
+                changed = true;
+                force_led = true;
+            }
+            device_active = screen_on || dock_active;
+        }
 
         /* --- performance override ---------------------------------------- */
         {
@@ -1227,12 +1251,12 @@ int main(void)
             } else {
                 last_temp = thermal_hottest_tenths(&thermal);
             }
-            fan_control_tick(&fan, last_temp, now, screen_on);
+            fan_control_tick(&fan, last_temp, now, device_active);
             next_fan_ms = now + FAN_SAMPLE_MS;
         } else if (changed) {
             /* A settings or screen change is applied immediately, using the
              * last temperature sample. */
-            fan_control_tick(&fan, last_temp, now, screen_on);
+            fan_control_tick(&fan, last_temp, now, device_active);
         } else if (fan.kick_until_ms > 0 && now >= fan.kick_until_ms) {
             /* The spin-up kick is over: drop to the requested speed. */
             fan_apply_pct(&fan, fan.pending_pct, now);
@@ -1246,7 +1270,7 @@ int main(void)
         have_raw = (led.settings.mode != LED_MODE_OFF ||
                     led.settings.override_valid) &&
                    led.backend != LED_BACKEND_NONE;
-        want_on = screen_on && have_raw;
+        want_on = device_active && have_raw && !dock_led_suppress;
         led_due = want_on && led_is_animated(&led) && now >= next_led_ms;
         led_reapply = led_screen_reapply_due(&screen, now);
         if (led_reapply) {
@@ -1287,7 +1311,7 @@ int main(void)
             }
         }
         if (now >= next_status_ms) {
-            if (screen_on) {
+            if (device_active) {
                 fan.rpm = fan_read_rpm();
                 publish_status(&fan, last_temp, &status, &next_status_ms, now,
                                hwd_status_interval_ms(fan_live, power_live));
@@ -1326,8 +1350,8 @@ int main(void)
         if (fan.kick_until_ms > 0 && fan.kick_until_ms < deadline)
             deadline = fan.kick_until_ms;
         wait_ms = (int)(deadline - now);
-        if (wait_ms > (screen_on ? IDLE_WAIT_MS : IDLE_WAIT_MS_SCREEN_OFF))
-            wait_ms = screen_on ? IDLE_WAIT_MS : IDLE_WAIT_MS_SCREEN_OFF;
+        if (wait_ms > (device_active ? IDLE_WAIT_MS : IDLE_WAIT_MS_SCREEN_OFF))
+            wait_ms = device_active ? IDLE_WAIT_MS : IDLE_WAIT_MS_SCREEN_OFF;
         if (wait_ms < 0)
             wait_ms = 0;
         prop_wait_any(wait_ms);

@@ -441,6 +441,32 @@
     <string name="tile_unlock_first">Unlock the device to change this</string>
     <string name="tile_off">Off</string>
 
+    <!-- Docking -->
+    <string name="docking_title">Docking</string>
+    <string name="docking_state_docked">Docked</string>
+    <string name="docking_state_undocked">Undocked</string>
+    <string name="docking_home_summary">%1$s · %2$s</string>
+    <string name="docking_category_display">Display</string>
+    <string name="docking_display_mode_title">Docked screen behavior</string>
+    <string name="docking_mode_default_title">Standard</string>
+    <string name="docking_mode_default_summary">Locking or turning off the screen turns off both internal and external displays</string>
+    <string name="docking_mode_keep_external_title">Allow screen locking while docked</string>
+    <string name="docking_mode_keep_external_summary">External display stays on while docked (mirror or desktop); power button or timeout can turn off the internal screen</string>
+    <string name="docking_mode_external_only_title">External display only</string>
+    <string name="docking_mode_external_only_summary">Always keep internal screen off while docked; power button turns external display off and on</string>
+    <string name="docking_category_presets">Profiles on dock and undock</string>
+    <string name="docking_fan_dock_title">Fan preset when docked</string>
+    <string name="docking_fan_undock_title">Fan preset when undocked</string>
+    <string name="docking_power_dock_title">Power preset when docked</string>
+    <string name="docking_power_undock_title">Power preset when undocked</string>
+    <string name="docking_preset_unchanged">Don\'t change</string>
+    <string name="docking_preset_last_used">Restore previous preset</string>
+    <string name="docking_category_accessories">Input and lighting</string>
+    <string name="docking_auto_pointer_title">Auto-enable gamepad pointer</string>
+    <string name="docking_auto_pointer_summary">Turn on desktop mouse pointer mode on dock and keep it active across screen lock until unplugged or turned off from Quick Settings</string>
+    <string name="docking_led_off_title">Disable ring LEDs when docked</string>
+    <string name="docking_led_off_summary">Keep thumbstick ring LEDs off while docked; cooling fans stay active while an external display is on</string>
+
     <!-- Placeholder/footers -->
     <string name="footer_fan">Applied immediately.</string>
     <string name="footer_controller">Applies to every app and emulator.</string>

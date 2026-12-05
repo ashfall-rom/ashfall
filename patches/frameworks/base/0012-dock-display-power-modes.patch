@@ -1,0 +1,402 @@
+From dcba6e3ab51de15dce3c0290976e6aee79bf017c Mon Sep 17 00:00:00 2001
+From: T3Code <t3code-bot@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 13:11:29 +0100
+Subject: [PATCH] ashfall: support dock display power modes
+
+Change-Id: Iebc71f21129856a5e089ce9c5dc5fe2b1832b472
+---
+ .../display/DisplayManagerInternal.java       |  37 ++++
+ .../server/display/DisplayManagerService.java | 163 +++++++++++++++++-
+ .../server/policy/PhoneWindowManager.java     |  21 ++-
+ .../server/power/PowerManagerService.java     |  29 ++++
+ .../com/android/server/wm/DisplayPolicy.java  |   4 +
+ 5 files changed, 249 insertions(+), 5 deletions(-)
+
+diff --git a/core/java/android/hardware/display/DisplayManagerInternal.java b/core/java/android/hardware/display/DisplayManagerInternal.java
+index 8ae295dd7..7067a3682 100644
+--- a/core/java/android/hardware/display/DisplayManagerInternal.java
++++ b/core/java/android/hardware/display/DisplayManagerInternal.java
+@@ -584,6 +584,43 @@ public abstract class DisplayManagerInternal {
+      */
+     public abstract long getDisplayGroupFlags(int groupId);
+ 
++    /**
++     * Returns true when docked in AshFall "keep external on" mode with an active external display.
++     */
++    public boolean isAshFallKeepExternalOnActive() {
++        return false;
++    }
++
++    /**
++     * Returns true when docked in AshFall "external display only" mode with an active external
++     * display.
++     */
++    public boolean isAshFallExternalOnlyActive() {
++        return false;
++    }
++
++    /**
++     * Returns true if the built-in internal display is currently forced off while docked.
++     */
++    public boolean isInternalDisplayForcedOff() {
++        return false;
++    }
++
++    /**
++     * Sets whether the built-in internal display is forced off while docked in keep-external-on
++     * mode.
++     */
++    public void setInternalDisplayForcedOff(boolean forcedOff) {
++    }
++
++    /**
++     * Returns true if the default DisplayContent should remain awake while the physical default
++     * display panel is turned off (e.g. when mirroring to an external display while docked).
++     */
++    public boolean shouldKeepDefaultDisplayContentAwake() {
++        return false;
++    }
++
+     /**
+      * Describes a request for overriding the brightness of a single display.
+      */
+diff --git a/services/core/java/com/android/server/display/DisplayManagerService.java b/services/core/java/com/android/server/display/DisplayManagerService.java
+index f80e48a5a..f76f336fc 100644
+--- a/services/core/java/com/android/server/display/DisplayManagerService.java
++++ b/services/core/java/com/android/server/display/DisplayManagerService.java
+@@ -589,6 +589,17 @@ public final class DisplayManagerService extends SystemService {
+ 
+     private boolean mMirrorBuiltInDisplay;
+ 
++    private static final String PROP_ASHFALL_DOCK_DISPLAY_MODE =
++            "persist.ashfall.dock.display_mode";
++    private static final int ASHFALL_DOCK_DISPLAY_DEFAULT = 0;
++    private static final int ASHFALL_DOCK_DISPLAY_KEEP_EXTERNAL_ON = 1;
++    private static final int ASHFALL_DOCK_DISPLAY_EXTERNAL_ONLY = 2;
++
++    @GuardedBy("mSyncRoot")
++    private int mAshFallDockDisplayMode = ASHFALL_DOCK_DISPLAY_DEFAULT;
++    @GuardedBy("mSyncRoot")
++    private boolean mAshFallInternalDisplayForcedOff;
++
+     // Whether default display should be included in the display topology. Note that this should
+     // only be used for the devices in projected mode.
+     private boolean mIncludeDefaultDisplayInTopology = true;
+@@ -846,6 +857,14 @@ public final class DisplayManagerService extends SystemService {
+             mDisplayNotificationManager.onBootCompleted();
+             mExternalDisplayPolicy.onBootCompleted();
+             mPluginManager.onBootCompleted();
++            updateAshFallDockDisplayMode();
++            SystemProperties.addChangeCallback(() -> {
++                if (mPowerHandler != null) {
++                    mPowerHandler.post(this::updateAshFallDockDisplayMode);
++                } else {
++                    updateAshFallDockDisplayMode();
++                }
++            });
+         }
+     }
+ 
+@@ -2613,6 +2632,7 @@ public final class DisplayManagerService extends SystemService {
+     private void handleLogicalDisplayDisconnectedPostProcessLocked(LogicalDisplay display) {
+         scheduleTraversalLocked(false);
+         mExternalDisplayPolicy.handleLogicalDisplayDisconnectedLocked(display);
++        clearAshFallForcedOffIfUndockedLocked();
+     }
+ 
+     @RequiresPermission(Manifest.permission.READ_DEVICE_CONFIG)
+@@ -2825,10 +2845,78 @@ public final class DisplayManagerService extends SystemService {
+             applyDisplayChangedLocked(display);
+         }
+         mDisplayTopologyCoordinator.onDisplayRemoved(display.getDisplayIdLocked());
++        clearAshFallForcedOffIfUndockedLocked();
+ 
+         Slog.i(TAG, "Logical display removed: " + display.getDisplayIdLocked());
+     }
+ 
++    private static int parseAshFallDockDisplayMode(String value) {
++        if ("keep_external_on".equals(value)) {
++            return ASHFALL_DOCK_DISPLAY_KEEP_EXTERNAL_ON;
++        }
++        if ("external_only".equals(value)) {
++            return ASHFALL_DOCK_DISPLAY_EXTERNAL_ONLY;
++        }
++        return ASHFALL_DOCK_DISPLAY_DEFAULT;
++    }
++
++    private void updateAshFallDockDisplayMode() {
++        final int mode = parseAshFallDockDisplayMode(
++                SystemProperties.get(PROP_ASHFALL_DOCK_DISPLAY_MODE, "default"));
++        final boolean notify;
++        synchronized (mSyncRoot) {
++            if (mode == mAshFallDockDisplayMode) {
++                return;
++            }
++            mAshFallDockDisplayMode = mode;
++            if (mode != ASHFALL_DOCK_DISPLAY_KEEP_EXTERNAL_ON) {
++                mAshFallInternalDisplayForcedOff = false;
++            }
++            notify = mDisplayPowerCallbacks != null;
++        }
++        if (notify) {
++            mDisplayPowerCallbacks.onStateChanged();
++        }
++    }
++
++    @GuardedBy("mSyncRoot")
++    private void clearAshFallForcedOffIfUndockedLocked() {
++        if (mAshFallInternalDisplayForcedOff && !hasExternalDisplayLocked()) {
++            mAshFallInternalDisplayForcedOff = false;
++            if (mDisplayPowerCallbacks != null && mPowerHandler != null) {
++                mPowerHandler.post(() -> {
++                    if (mDisplayPowerCallbacks != null) {
++                        mDisplayPowerCallbacks.onStateChanged();
++                    }
++                });
++            }
++        }
++    }
++
++    @GuardedBy("mSyncRoot")
++    private boolean hasExternalDisplayLocked() {
++        final boolean[] found = new boolean[1];
++        mLogicalDisplayMapper.forEachLocked(display -> {
++            if (!found[0] && display.isValidLocked() && display.isEnabledLocked()
++                    && display.getDisplayInfoLocked().type == Display.TYPE_EXTERNAL) {
++                found[0] = true;
++            }
++        });
++        return found[0];
++    }
++
++    @GuardedBy("mSyncRoot")
++    private boolean isAshFallKeepExternalOnLocked() {
++        return mAshFallDockDisplayMode == ASHFALL_DOCK_DISPLAY_KEEP_EXTERNAL_ON
++                && hasExternalDisplayLocked();
++    }
++
++    @GuardedBy("mSyncRoot")
++    private boolean isAshFallExternalOnlyLocked() {
++        return mAshFallDockDisplayMode == ASHFALL_DOCK_DISPLAY_EXTERNAL_ONLY
++                && hasExternalDisplayLocked();
++    }
++
+     private void releaseDisplay(LogicalDisplay display) {
+         final int displayId = display.getDisplayIdLocked();
+ 
+@@ -6634,6 +6722,52 @@ public final class DisplayManagerService extends SystemService {
+             }
+         }
+ 
++        @Override
++        public boolean isAshFallKeepExternalOnActive() {
++            synchronized (mSyncRoot) {
++                return isAshFallKeepExternalOnLocked();
++            }
++        }
++
++        @Override
++        public boolean isAshFallExternalOnlyActive() {
++            synchronized (mSyncRoot) {
++                return isAshFallExternalOnlyLocked();
++            }
++        }
++
++        @Override
++        public boolean isInternalDisplayForcedOff() {
++            synchronized (mSyncRoot) {
++                return mAshFallInternalDisplayForcedOff;
++            }
++        }
++
++        @Override
++        public void setInternalDisplayForcedOff(boolean forcedOff) {
++            final boolean changed;
++            synchronized (mSyncRoot) {
++                final boolean effective = forcedOff && isAshFallKeepExternalOnLocked();
++                changed = (mAshFallInternalDisplayForcedOff != effective);
++                mAshFallInternalDisplayForcedOff = effective;
++            }
++            if (changed && mPowerHandler != null) {
++                mPowerHandler.post(() -> {
++                    if (mDisplayPowerCallbacks != null) {
++                        mDisplayPowerCallbacks.onStateChanged();
++                    }
++                });
++            }
++        }
++
++        @Override
++        public boolean shouldKeepDefaultDisplayContentAwake() {
++            synchronized (mSyncRoot) {
++                return mAshFallDockDisplayMode != ASHFALL_DOCK_DISPLAY_DEFAULT
++                        && mMirrorBuiltInDisplay && hasExternalDisplayLocked();
++            }
++        }
++
+ 
+         @Override
+         public boolean requestPowerState(int groupId, DisplayPowerRequest request,
+@@ -6645,18 +6779,41 @@ public final class DisplayManagerService extends SystemService {
+                     return true;
+                 }
+ 
++                final boolean keepExternalOn = isAshFallKeepExternalOnLocked();
++                final boolean externalOnly = isAshFallExternalOnlyLocked();
++                final boolean forceInternalOff = externalOnly
++                        || (keepExternalOn && mAshFallInternalDisplayForcedOff);
++
+                 final int size = displayGroup.getSizeLocked();
+                 boolean ready = true;
+                 for (int i = 0; i < size; i++) {
+                     final int id = displayGroup.getIdLocked(i);
+-                    final DisplayDevice displayDevice = mLogicalDisplayMapper.getDisplayLocked(
+-                            id).getPrimaryDisplayDeviceLocked();
++                    final LogicalDisplay logicalDisplay =
++                            mLogicalDisplayMapper.getDisplayLocked(id);
++                    final DisplayDevice displayDevice =
++                            logicalDisplay.getPrimaryDisplayDeviceLocked();
+                     final int flags = displayDevice.getDisplayDeviceInfoLocked().flags;
+                     if ((flags & DisplayDeviceInfo.FLAG_NEVER_BLANK) == 0) {
+                         final DisplayPowerController displayPowerController =
+                                 mDisplayPowerControllers.get(id);
+                         if (displayPowerController != null) {
+-                            ready &= displayPowerController.requestPowerState(request,
++                            DisplayPowerRequest effectiveRequest = request;
++                            if (id == Display.DEFAULT_DISPLAY && forceInternalOff
++                                    && request.policy != DisplayPowerRequest.POLICY_OFF) {
++                                effectiveRequest = new DisplayPowerRequest(request);
++                                effectiveRequest.policy = DisplayPowerRequest.POLICY_OFF;
++                                effectiveRequest.screenBrightnessOverride =
++                                        PowerManager.BRIGHTNESS_OFF_FLOAT;
++                            } else if (keepExternalOn
++                                    && logicalDisplay.getDisplayInfoLocked().type
++                                            == Display.TYPE_EXTERNAL
++                                    && (request.policy == DisplayPowerRequest.POLICY_OFF
++                                            || request.policy == DisplayPowerRequest.POLICY_DOZE)) {
++                                effectiveRequest = new DisplayPowerRequest(request);
++                                effectiveRequest.policy = DisplayPowerRequest.POLICY_BRIGHT;
++                                effectiveRequest.dozeScreenState = Display.STATE_UNKNOWN;
++                            }
++                            ready &= displayPowerController.requestPowerState(effectiveRequest,
+                                     waitForNegativeProximity);
+                         }
+                     }
+diff --git a/services/core/java/com/android/server/policy/PhoneWindowManager.java b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+index de717c31c..f8e15883f 100644
+--- a/services/core/java/com/android/server/policy/PhoneWindowManager.java
++++ b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+@@ -1325,6 +1325,17 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+         } else if (count > 3 && count <= getMaxMultiPressPowerCount()) {
+             Slog.d(TAG, "No behavior defined for power press count " + count);
+         } else if (count == 1 && shouldHandleShortPressPowerAction(interactive, eventTime)) {
++            if (mDisplayManagerInternal != null
++                    && mDisplayManagerInternal.isAshFallKeepExternalOnActive()
++                    && mShortPressOnPowerBehavior != SHORT_PRESS_POWER_NOTHING) {
++                final boolean forcedOff = !mDisplayManagerInternal.isInternalDisplayForcedOff();
++                mDisplayManagerInternal.setInternalDisplayForcedOff(forcedOff);
++                if (!forcedOff) {
++                    mPowerManager.userActivity(eventTime,
++                            PowerManager.USER_ACTIVITY_EVENT_BUTTON, 0);
++                }
++                return;
++            }
+             switch (mShortPressOnPowerBehavior) {
+                 case SHORT_PRESS_POWER_NOTHING:
+                     break;
+@@ -1426,7 +1437,10 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+     }
+ 
+     private boolean shouldHandleShortPressPowerAction(boolean interactive, long eventTime) {
+-        if (mSupportShortPressPowerWhenDefaultDisplayOn) {
++        final boolean ashFallDockMode = mDisplayManagerInternal != null
++                && (mDisplayManagerInternal.isAshFallKeepExternalOnActive()
++                        || mDisplayManagerInternal.isAshFallExternalOnlyActive());
++        if (mSupportShortPressPowerWhenDefaultDisplayOn && !ashFallDockMode) {
+             final boolean defaultDisplayOn = Display.isOnState(mDefaultDisplay.getState());
+             final boolean beganFromDefaultDisplayOn =
+                     mSingleKeyGestureDetector.beganFromDefaultDisplayOn();
+@@ -6399,7 +6413,10 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+         if (DEBUG_WAKEUP) Slog.i(TAG, "Display" + displayId + " turned off...");
+ 
+         if (displayId == DEFAULT_DISPLAY) {
+-            final boolean acquireSleepToken = !isSwappingDisplay || mIsGoingToSleep;
++            final boolean keepContentAwake = mDisplayManagerInternal != null
++                    && mDisplayManagerInternal.shouldKeepDefaultDisplayContentAwake();
++            final boolean acquireSleepToken = (!isSwappingDisplay || mIsGoingToSleep)
++                    && !keepContentAwake;
+             mRequestedOrSleepingDefaultDisplay = false;
+             mDefaultDisplayPolicy.screenTurnedOff(acquireSleepToken);
+             synchronized (mLock) {
+diff --git a/services/core/java/com/android/server/power/PowerManagerService.java b/services/core/java/com/android/server/power/PowerManagerService.java
+index 02ad3cd66..c7c3f99c0 100644
+--- a/services/core/java/com/android/server/power/PowerManagerService.java
++++ b/services/core/java/com/android/server/power/PowerManagerService.java
+@@ -2590,6 +2590,14 @@ public final class PowerManagerService extends SystemService
+     @GuardedBy("mLock")
+     private boolean dozePowerGroupLocked(final PowerGroup powerGroup, long eventTime,
+             @GoToSleepReason int reason, int uid, boolean allowSleepToDozeTransition) {
++        if (mDisplayManagerInternal != null
++                && mDisplayManagerInternal.isAshFallKeepExternalOnActive()) {
++            if (powerGroup.getGroupId() == Display.DEFAULT_DISPLAY_GROUP
++                    && !mDisplayManagerInternal.isInternalDisplayForcedOff()) {
++                mDisplayManagerInternal.setInternalDisplayForcedOff(true);
++            }
++            return false;
++        }
+         if (powerGroup.getGroupId() != Display.DEFAULT_DISPLAY_GROUP) {
+             return sleepPowerGroupLocked(powerGroup, eventTime, reason, uid);
+         }
+@@ -2627,6 +2635,14 @@ public final class PowerManagerService extends SystemService
+     @GuardedBy("mLock")
+     private boolean sleepPowerGroupLocked(final PowerGroup powerGroup, long eventTime,
+             @GoToSleepReason int reason, int uid) {
++        if (mDisplayManagerInternal != null
++                && mDisplayManagerInternal.isAshFallKeepExternalOnActive()) {
++            if (powerGroup.getGroupId() == Display.DEFAULT_DISPLAY_GROUP
++                    && !mDisplayManagerInternal.isInternalDisplayForcedOff()) {
++                mDisplayManagerInternal.setInternalDisplayForcedOff(true);
++            }
++            return false;
++        }
+         if (DEBUG_SPEW) {
+             Slog.d(TAG, "sleepPowerGroup: eventTime=" + eventTime
+                     + ", groupId=" + powerGroup.getGroupId()
+@@ -3550,6 +3566,19 @@ public final class PowerManagerService extends SystemService
+                     groupNextTimeout = -1;
+                 }
+ 
++                if (mDisplayManagerInternal != null
++                        && mDisplayManagerInternal.isAshFallKeepExternalOnActive()) {
++                    if ((groupUserActivitySummary
++                            & (USER_ACTIVITY_SCREEN_BRIGHT | USER_ACTIVITY_SCREEN_DIM)) == 0) {
++                        if (powerGroup.getGroupId() == Display.DEFAULT_DISPLAY_GROUP
++                                && !mDisplayManagerInternal.isInternalDisplayForcedOff()) {
++                            mDisplayManagerInternal.setInternalDisplayForcedOff(true);
++                        }
++                        groupUserActivitySummary = USER_ACTIVITY_SCREEN_BRIGHT;
++                        groupNextTimeout = -1;
++                    }
++                }
++
+                 hasUserActivitySummary |= groupUserActivitySummary != 0;
+ 
+                 if (nextTimeout == -1) {
+diff --git a/services/core/java/com/android/server/wm/DisplayPolicy.java b/services/core/java/com/android/server/wm/DisplayPolicy.java
+index bd981c8d9..0c77f71cb 100644
+--- a/services/core/java/com/android/server/wm/DisplayPolicy.java
++++ b/services/core/java/com/android/server/wm/DisplayPolicy.java
+@@ -856,6 +856,10 @@ public class DisplayPolicy {
+                 return;
+             }
+             if (awake) {
++                if (mService.mDisplayManagerInternal != null
++                        && mService.mDisplayManagerInternal.shouldKeepDefaultDisplayContentAwake()) {
++                    mDisplayContent.removeSleepToken(DisplayContent.DISPLAY_OFF_SLEEP_TOKEN_TAG);
++                }
+                 mService.mAtmService.mVisibleDozeUiProcess = null;
+                 mService.mAtmService.mActivityStateUpdater.setVisibleDozeUiProcessAsync(null);
+             } else if (mScreenOnFully && mNotificationShade != null) {
+-- 
+2.56.0
+
