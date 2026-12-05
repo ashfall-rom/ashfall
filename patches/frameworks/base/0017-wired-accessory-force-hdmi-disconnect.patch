@@ -1,0 +1,45 @@
+From 7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f809 Mon Sep 17 00:00:00 2001
+From: T3Code <t3code-bot@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 21:20:00 +0100
+Subject: [PATCH] audio: force the DP/HDMI route off when the dock unplugs
+
+WiredAccessoryManager tracks DisplayPort audio with mDpCount, and the
+disconnect path returned early once that counter was zero. A duplicate
+or missed uevent can leave the counter at zero while AudioService still
+holds the HDMI output, so after undocking every stream stayed routed to
+a display-port device that no longer exists (out_write -5, no sound)
+until a reboot.
+
+On a DP disconnect, still run the normal state update, and when no DP
+connection remains force the HDMI device off for the address this
+observer used (idempotent when it was already removed).
+
+Change-Id: I4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e
+---
+diff --git a/services/core/java/com/android/server/WiredAccessoryManager.java b/services/core/java/com/android/server/WiredAccessoryManager.java
+index 06e57e43e..1f8f2104a 100644
+--- a/services/core/java/com/android/server/WiredAccessoryManager.java
++++ b/services/core/java/com/android/server/WiredAccessoryManager.java
+@@ -312,8 +312,18 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
+                 // Allow DP0 if no HDMI previously connected.
+                 // Allow second request only if DP connected previously.
+                 mDpCount++;
+-            } else if ((newDpState == 0) && (mDpCount > 0)) {
+-                mDpCount--;
++            } else if (newDpState == 0) {
++                if (mDpCount > 0) {
++                    mDpCount--;
++                }
++                // The DP/HDMI bookkeeping can desync from the audio policy (a duplicate or
++                // missed uevent leaves mDpCount at zero while AudioService still holds the
++                // HDMI output).  Force the route off for the address this observer used, so
++                // media is not left writing to a display-port stream that no longer exists.
++                if (mDpCount == 0 && !address.isEmpty()) {
++                    mAudioManager.setWiredDeviceConnectionState(
++                            AudioManager.DEVICE_OUT_HDMI, 0, address, newName);
++                }
+             } else {
+                 Log.e(TAG, "No state change for DP.");
+                 return;
+-- 
+2.56.0
