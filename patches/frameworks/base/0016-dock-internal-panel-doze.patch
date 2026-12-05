@@ -1,0 +1,44 @@
+From 6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8 Mon Sep 17 00:00:00 2001
+From: T3Code <t3code-bot@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 17:40:00 +0100
+Subject: [PATCH] display: doze the docked panel instead of powering it off
+
+The RP5 mirrors the built-in display onto the external display through
+the HWC. Powering the built-in HWC display OFF to hide the panel tears
+down the output the mirror is built from, so the external picture
+freezes while the system keeps running.
+
+Put the built-in display into DOZE at zero brightness instead: the panel
+goes dark but the display output keeps composing, so the mirror stays
+live. The system power request still turns it fully OFF when the user
+actually sleeps the device.
+
+Change-Id: I3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d
+---
+diff --git a/services/core/java/com/android/server/display/DisplayManagerService.java b/services/core/java/com/android/server/display/DisplayManagerService.java
+index cbae31090..3e6c9a3e4 100644
+--- a/services/core/java/com/android/server/display/DisplayManagerService.java
++++ b/services/core/java/com/android/server/display/DisplayManagerService.java
+@@ -6856,12 +6856,16 @@ public final class DisplayManagerService extends SystemService {
+                             DisplayPowerRequest effectiveRequest = request;
+                             if (id == Display.DEFAULT_DISPLAY && forceInternalOff
+                                     && request.policy != DisplayPowerRequest.POLICY_OFF) {
++                                // Keep the built-in HWC display composing while the docked
++                                // external display mirrors it.  POLICY_OFF tears the HWC output
++                                // down, which freezes the mirror on screen; doze at zero
++                                // brightness only darkens the panel.
+                                 effectiveRequest = new DisplayPowerRequest(request);
+-                                effectiveRequest.policy = DisplayPowerRequest.POLICY_OFF;
++                                effectiveRequest.policy = DisplayPowerRequest.POLICY_DOZE;
+                                 effectiveRequest.policyReason = Display.STATE_REASON_DEFAULT_POLICY;
+-                                effectiveRequest.dozeScreenState = Display.STATE_OFF;
+-                                effectiveRequest.screenBrightnessOverride =
+-                                        PowerManager.BRIGHTNESS_OFF_FLOAT;
++                                effectiveRequest.dozeScreenState = Display.STATE_DOZE;
++                                effectiveRequest.dozeScreenStateReason =
++                                        Display.STATE_REASON_DEFAULT_POLICY;
+                             } else if (keepExternalOn
+                                     && logicalDisplay.getDisplayInfoLocked().type
+                                             == Display.TYPE_EXTERNAL
+-- 
+2.56.0
