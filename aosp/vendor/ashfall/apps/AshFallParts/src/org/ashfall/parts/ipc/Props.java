@@ -16,6 +16,8 @@
 
 package org.ashfall.parts.ipc;
 
+import android.os.IBinder;
+import android.os.Parcel;
 import android.util.Log;
 
 import java.io.BufferedReader;
@@ -107,6 +109,26 @@ public final class Props {
 
     public static boolean setInt(String key, int value) {
         return set(key, Integer.toString(value));
+    }
+
+    /** Notifies {@code system_server} services (e.g. DisplayManagerService) of property updates. */
+    public static void pokeSystemProperties() {
+        try {
+            final Class<?> sm = Class.forName("android.os.ServiceManager");
+            final java.lang.reflect.Method getService = sm.getMethod("getService", String.class);
+            final Object obj = getService.invoke(null, "display");
+            if (!(obj instanceof IBinder)) {
+                return;
+            }
+            final Parcel data = Parcel.obtain();
+            try {
+                ((IBinder) obj).transact(IBinder.SYSPROPS_TRANSACTION, data, null, IBinder.FLAG_ONEWAY);
+            } finally {
+                data.recycle();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "pokeSystemProperties failed", t);
+        }
     }
 
     private static String execGet(String key, String def) {

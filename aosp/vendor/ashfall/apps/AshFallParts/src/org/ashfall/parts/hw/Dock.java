@@ -56,6 +56,7 @@ public final class Dock {
         } else {
             Props.set(DISPLAY_MODE, MODE_DEFAULT);
         }
+        Props.pokeSystemProperties();
     }
 
     public static boolean autoPointer() {

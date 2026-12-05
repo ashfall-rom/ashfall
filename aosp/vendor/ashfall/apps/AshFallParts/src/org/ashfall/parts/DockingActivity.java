@@ -179,26 +179,14 @@ public class DockingActivity extends PartsActivity {
         }
 
         private String displayModeSummary(String mode) {
-            if (Dock.MODE_KEEP_EXTERNAL_ON.equals(mode)) {
-                return getString(R.string.docking_mode_keep_external_title)
-                        + " — " + getString(R.string.docking_mode_keep_external_summary);
-            }
-            if (Dock.MODE_EXTERNAL_ONLY.equals(mode)) {
-                return getString(R.string.docking_mode_external_only_title)
-                        + " — " + getString(R.string.docking_mode_external_only_summary);
-            }
-            return getString(R.string.docking_mode_default_title)
-                    + " — " + getString(R.string.docking_mode_default_summary);
+            return DockSummary.modeTitle(requireContext(), mode);
         }
 
         private void showDisplayModeDialog() {
             final String[] labels = {
-                    getString(R.string.docking_mode_default_title) + "\n"
-                            + getString(R.string.docking_mode_default_summary),
-                    getString(R.string.docking_mode_keep_external_title) + "\n"
-                            + getString(R.string.docking_mode_keep_external_summary),
-                    getString(R.string.docking_mode_external_only_title) + "\n"
-                            + getString(R.string.docking_mode_external_only_summary),
+                    getString(R.string.docking_mode_default_choice),
+                    getString(R.string.docking_mode_keep_external_choice),
+                    getString(R.string.docking_mode_external_only_choice),
             };
             final String current = Dock.displayMode();
             int checked = 0;

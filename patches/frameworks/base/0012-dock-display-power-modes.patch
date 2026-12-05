@@ -1,4 +1,4 @@
-From dcba6e3ab51de15dce3c0290976e6aee79bf017c Mon Sep 17 00:00:00 2001
+From 20680993e4b8d7b56fd604de5247d9692189b625 Mon Sep 17 00:00:00 2001
 From: T3Code <t3code-bot@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 13:11:29 +0100
 Subject: [PATCH] ashfall: support dock display power modes
@@ -6,11 +6,11 @@ Subject: [PATCH] ashfall: support dock display power modes
 Change-Id: Iebc71f21129856a5e089ce9c5dc5fe2b1832b472
 ---
  .../display/DisplayManagerInternal.java       |  37 ++++
- .../server/display/DisplayManagerService.java | 163 +++++++++++++++++-
- .../server/policy/PhoneWindowManager.java     |  21 ++-
- .../server/power/PowerManagerService.java     |  29 ++++
+ .../server/display/DisplayManagerService.java | 191 +++++++++++++++++-
+ .../server/policy/PhoneWindowManager.java     |  21 +-
+ .../server/power/PowerManagerService.java     |  29 +++
  .../com/android/server/wm/DisplayPolicy.java  |   4 +
- 5 files changed, 249 insertions(+), 5 deletions(-)
+ 5 files changed, 277 insertions(+), 5 deletions(-)
 
 diff --git a/core/java/android/hardware/display/DisplayManagerInternal.java b/core/java/android/hardware/display/DisplayManagerInternal.java
 index 8ae295dd7..7067a3682 100644
@@ -61,7 +61,7 @@ index 8ae295dd7..7067a3682 100644
       * Describes a request for overriding the brightness of a single display.
       */
 diff --git a/services/core/java/com/android/server/display/DisplayManagerService.java b/services/core/java/com/android/server/display/DisplayManagerService.java
-index f80e48a5a..f76f336fc 100644
+index f80e48a5a..4d360b429 100644
 --- a/services/core/java/com/android/server/display/DisplayManagerService.java
 +++ b/services/core/java/com/android/server/display/DisplayManagerService.java
 @@ -589,6 +589,17 @@ public final class DisplayManagerService extends SystemService {
@@ -105,7 +105,23 @@ index f80e48a5a..f76f336fc 100644
      }
  
      @RequiresPermission(Manifest.permission.READ_DEVICE_CONFIG)
-@@ -2825,10 +2845,78 @@ public final class DisplayManagerService extends SystemService {
+@@ -2686,6 +2706,7 @@ public final class DisplayManagerService extends SystemService {
+     @SuppressLint("AndroidFrameworkRequiresPermission")
+     private void handleLogicalDisplayConnectedPostProcessLocked(LogicalDisplay display) {
+         updateLogicalDisplayState(display);
++        notifyAshFallDockPowerIfExternalLocked(display);
+     }
+ 
+     private boolean isExtendedDisplayAllowed() {
+@@ -2731,6 +2752,7 @@ public final class DisplayManagerService extends SystemService {
+         if (display.getDisplayIdLocked() == Display.DEFAULT_DISPLAY) {
+             mDisplayTopologyCoordinator.onDisplayAdded(display.getDisplayInfoLocked());
+         }
++        notifyAshFallDockPowerIfExternalLocked(display);
+     }
+ 
+     private void handleLogicalDisplayChangedLocked(@NonNull LogicalDisplay display) {
+@@ -2825,10 +2847,102 @@ public final class DisplayManagerService extends SystemService {
              applyDisplayChangedLocked(display);
          }
          mDisplayTopologyCoordinator.onDisplayRemoved(display.getDisplayIdLocked());
@@ -136,6 +152,7 @@ index f80e48a5a..f76f336fc 100644
 +            if (mode != ASHFALL_DOCK_DISPLAY_KEEP_EXTERNAL_ON) {
 +                mAshFallInternalDisplayForcedOff = false;
 +            }
++            Slog.i(TAG, "AshFall dock display mode changed: " + mode);
 +            notify = mDisplayPowerCallbacks != null;
 +        }
 +        if (notify) {
@@ -144,15 +161,38 @@ index f80e48a5a..f76f336fc 100644
 +    }
 +
 +    @GuardedBy("mSyncRoot")
++    private int getAshFallDockDisplayModeLocked() {
++        return parseAshFallDockDisplayMode(
++                SystemProperties.get(PROP_ASHFALL_DOCK_DISPLAY_MODE, "default"));
++    }
++
++    @GuardedBy("mSyncRoot")
++    private void notifyAshFallDockPowerIfExternalLocked(LogicalDisplay display) {
++        if (display != null && display.getDisplayInfoLocked().type == Display.TYPE_EXTERNAL
++                && getAshFallDockDisplayModeLocked() != ASHFALL_DOCK_DISPLAY_DEFAULT) {
++            postAshFallPowerStateChangedLocked();
++        }
++    }
++
++    @GuardedBy("mSyncRoot")
++    private void postAshFallPowerStateChangedLocked() {
++        if (mDisplayPowerCallbacks != null && mPowerHandler != null) {
++            mPowerHandler.post(() -> {
++                if (mDisplayPowerCallbacks != null) {
++                    mDisplayPowerCallbacks.onStateChanged();
++                }
++            });
++        }
++    }
++
++    @GuardedBy("mSyncRoot")
 +    private void clearAshFallForcedOffIfUndockedLocked() {
-+        if (mAshFallInternalDisplayForcedOff && !hasExternalDisplayLocked()) {
++        if (!hasExternalDisplayLocked()) {
++            final boolean wasForcedOff = mAshFallInternalDisplayForcedOff;
 +            mAshFallInternalDisplayForcedOff = false;
-+            if (mDisplayPowerCallbacks != null && mPowerHandler != null) {
-+                mPowerHandler.post(() -> {
-+                    if (mDisplayPowerCallbacks != null) {
-+                        mDisplayPowerCallbacks.onStateChanged();
-+                    }
-+                });
++            if (wasForcedOff
++                    || getAshFallDockDisplayModeLocked() == ASHFALL_DOCK_DISPLAY_EXTERNAL_ONLY) {
++                postAshFallPowerStateChangedLocked();
 +            }
 +        }
 +    }
@@ -171,20 +211,20 @@ index f80e48a5a..f76f336fc 100644
 +
 +    @GuardedBy("mSyncRoot")
 +    private boolean isAshFallKeepExternalOnLocked() {
-+        return mAshFallDockDisplayMode == ASHFALL_DOCK_DISPLAY_KEEP_EXTERNAL_ON
++        return getAshFallDockDisplayModeLocked() == ASHFALL_DOCK_DISPLAY_KEEP_EXTERNAL_ON
 +                && hasExternalDisplayLocked();
 +    }
 +
 +    @GuardedBy("mSyncRoot")
 +    private boolean isAshFallExternalOnlyLocked() {
-+        return mAshFallDockDisplayMode == ASHFALL_DOCK_DISPLAY_EXTERNAL_ONLY
++        return getAshFallDockDisplayModeLocked() == ASHFALL_DOCK_DISPLAY_EXTERNAL_ONLY
 +                && hasExternalDisplayLocked();
 +    }
 +
      private void releaseDisplay(LogicalDisplay display) {
          final int displayId = display.getDisplayIdLocked();
  
-@@ -6634,6 +6722,52 @@ public final class DisplayManagerService extends SystemService {
+@@ -6634,6 +6748,52 @@ public final class DisplayManagerService extends SystemService {
              }
          }
  
@@ -229,7 +269,7 @@ index f80e48a5a..f76f336fc 100644
 +        @Override
 +        public boolean shouldKeepDefaultDisplayContentAwake() {
 +            synchronized (mSyncRoot) {
-+                return mAshFallDockDisplayMode != ASHFALL_DOCK_DISPLAY_DEFAULT
++                return getAshFallDockDisplayModeLocked() != ASHFALL_DOCK_DISPLAY_DEFAULT
 +                        && mMirrorBuiltInDisplay && hasExternalDisplayLocked();
 +            }
 +        }
@@ -237,7 +277,7 @@ index f80e48a5a..f76f336fc 100644
  
          @Override
          public boolean requestPowerState(int groupId, DisplayPowerRequest request,
-@@ -6645,18 +6779,41 @@ public final class DisplayManagerService extends SystemService {
+@@ -6645,18 +6805,43 @@ public final class DisplayManagerService extends SystemService {
                      return true;
                  }
  
@@ -267,6 +307,8 @@ index f80e48a5a..f76f336fc 100644
 +                                    && request.policy != DisplayPowerRequest.POLICY_OFF) {
 +                                effectiveRequest = new DisplayPowerRequest(request);
 +                                effectiveRequest.policy = DisplayPowerRequest.POLICY_OFF;
++                                effectiveRequest.policyReason = Display.STATE_REASON_DEFAULT_POLICY;
++                                effectiveRequest.dozeScreenState = Display.STATE_OFF;
 +                                effectiveRequest.screenBrightnessOverride =
 +                                        PowerManager.BRIGHTNESS_OFF_FLOAT;
 +                            } else if (keepExternalOn
