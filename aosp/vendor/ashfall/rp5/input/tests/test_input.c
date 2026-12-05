@@ -2985,6 +2985,24 @@ static void test_screen_state(void)
     CHECK(input_screen_is_on());
 
     unsetenv("debug.tracing.screen_state");
+
+    /* Internal gamepad override while docked with screen off. */
+    unsetenv("ashfall.ui.dock_active");
+    unsetenv("persist.ashfall.dock.internal_gamepad");
+    CHECK(input_mcu_wanted());
+
+    setenv("debug.tracing.screen_state", "1", 1);
+    CHECK(!input_mcu_wanted());
+    setenv("persist.ashfall.dock.internal_gamepad", "1", 1);
+    CHECK(!input_mcu_wanted());
+    setenv("ashfall.ui.dock_active", "1", 1);
+    CHECK(input_mcu_wanted());
+    setenv("persist.ashfall.dock.internal_gamepad", "0", 1);
+    CHECK(!input_mcu_wanted());
+
+    unsetenv("debug.tracing.screen_state");
+    unsetenv("ashfall.ui.dock_active");
+    unsetenv("persist.ashfall.dock.internal_gamepad");
 }
 
 struct syskey_capture_event {

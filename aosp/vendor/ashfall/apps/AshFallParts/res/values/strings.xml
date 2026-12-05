@@ -454,6 +454,10 @@
     <string name="docking_mode_default_choice">Standard\nLocking turns off both displays</string>
     <string name="docking_mode_keep_external_choice">Keep external on\nPower button toggles internal display</string>
     <string name="docking_mode_external_only_choice">External display only\nInternal off; power button toggles external</string>
+    <string name="docking_audio_title">Audio output</string>
+    <string name="docking_audio_auto_title">Automatic</string>
+    <string name="docking_audio_external_title">External display</string>
+    <string name="docking_audio_device_title">Device speaker</string>
     <string name="docking_category_presets">Profiles</string>
     <string name="docking_fan_dock_title">Fan preset (docked)</string>
     <string name="docking_fan_undock_title">Fan preset (undocked)</string>
@@ -464,6 +468,8 @@
     <string name="docking_category_accessories">Accessories</string>
     <string name="docking_auto_pointer_title">Auto-enable gamepad pointer</string>
     <string name="docking_auto_pointer_summary">Enable pointer on dock until turned off</string>
+    <string name="docking_internal_gamepad_title">Internal gamepad (screen off)</string>
+    <string name="docking_internal_gamepad_summary">Keep built-in controls active when docked with internal screen off</string>
     <string name="docking_led_off_title">Disable ring LEDs when docked</string>
     <string name="docking_led_off_summary">Turn off stick rings while docked</string>
 

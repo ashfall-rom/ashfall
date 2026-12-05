@@ -42,8 +42,10 @@ get_prop(system_server, ashfall_prop)
 get_prop(ashfall_hwd, ashfall_prop)
 get_prop(ashfall_rp5_input, ashfall_prop)
 
-# ... ashfall_hwd reads the UI liveness/preview values and the override ...
+# ... ashfall_hwd reads the UI liveness/preview values and the override, and
+# ashfall_rp5_input reads ashfall.ui.dock_active to optionally keep the MCU active while docked ...
 get_prop(ashfall_hwd, ashfall_ui_prop)
+get_prop(ashfall_rp5_input, ashfall_ui_prop)
 get_prop(ashfall_hwd, ashfall_perf_prop)
 
 # ... and the daemons write the status values (ashfall_hwd: fan/perf;

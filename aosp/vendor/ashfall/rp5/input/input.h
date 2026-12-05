@@ -45,4 +45,8 @@ void input_publish_cal_source(struct input_ctx *ctx);
 /* True unless debug.tracing.screen_state is "1" (Display.STATE_OFF). */
 bool input_screen_is_on(void);
 
+/* True when the internal MCU UART should be active (screen on, or docked with
+ * persist.ashfall.dock.internal_gamepad=1). */
+bool input_mcu_wanted(void);
+
 #endif /* ASHFALL_INPUT_H */

@@ -37,6 +37,9 @@ android_app {
     certificate: "platform",
     privileged: true,
     system_ext_specific: true,
+    required: [
+        "privapp_whitelist_org.ashfall.parts",
+    ],
 
     static_libs: [
         "androidx.appcompat_appcompat",
@@ -50,4 +53,12 @@ android_app {
         proguard_flags_files: ["proguard.flags"],
         shrink_resources: true,
     },
+}
+
+prebuilt_etc {
+    name: "privapp_whitelist_org.ashfall.parts",
+    system_ext_specific: true,
+    sub_dir: "permissions",
+    src: "privapp_whitelist_org.ashfall.parts.xml",
+    filename_from_src: true,
 }

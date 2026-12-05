@@ -18,9 +18,20 @@ package org.ashfall.parts;
 
 import android.content.Context;
 import android.hardware.display.DisplayManager;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceAttributes;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import android.media.audiopolicy.AudioProductStrategy;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 import org.ashfall.parts.hw.Displays;
 import org.ashfall.parts.hw.Dock;
@@ -49,10 +60,40 @@ public final class DockController implements DisplayManager.DisplayListener {
 
     private static DockController sInstance;
 
+    private static final int[] ROUTED_USAGES = {
+            AudioAttributes.USAGE_MEDIA,
+            AudioAttributes.USAGE_GAME,
+            AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
+            AudioAttributes.USAGE_ASSISTANCE_SONIFICATION,
+            AudioAttributes.USAGE_ALARM,
+            AudioAttributes.USAGE_NOTIFICATION,
+            AudioAttributes.USAGE_NOTIFICATION_RINGTONE,
+            AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY,
+            AudioAttributes.USAGE_ASSISTANT,
+    };
+
     private final Context mContext;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private DisplayManager mDisplayManager;
+    private AudioManager mAudioManager;
     private boolean mRegistered;
+    private boolean mAudioRoutingApplied;
+
+    private final AudioDeviceCallback mAudioDeviceCallback = new AudioDeviceCallback() {
+        @Override
+        public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+            if (Displays.isDocked(mContext)) {
+                applyAudioOutput();
+            }
+        }
+
+        @Override
+        public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+            if (Displays.isDocked(mContext)) {
+                applyAudioOutput();
+            }
+        }
+    };
 
     private DockController(Context context) {
         mContext = context.getApplicationContext();
@@ -72,9 +113,13 @@ public final class DockController implements DisplayManager.DisplayListener {
 
     private void start() {
         mDisplayManager = (DisplayManager) mContext.getSystemService(Context.DISPLAY_SERVICE);
+        mAudioManager = (AudioManager) mContext.getSystemService(Context.AUDIO_SERVICE);
         if (mDisplayManager != null && !mRegistered) {
             mDisplayManager.registerDisplayListener(this, mHandler);
             mRegistered = true;
+        }
+        if (mAudioManager != null) {
+            mAudioManager.registerAudioDeviceCallback(mAudioDeviceCallback, mHandler);
         }
         reconcile();
     }
@@ -96,6 +141,7 @@ public final class DockController implements DisplayManager.DisplayListener {
 
     private void onSettingsUpdated() {
         reconcile();
+        applyAudioOutput();
         if (Dock.autoPointer() && Displays.isDocked(mContext) && !Pad.pointer()) {
             Pad.setPointer(true);
             PointerService.start(mContext);
@@ -115,6 +161,9 @@ public final class DockController implements DisplayManager.DisplayListener {
             if (docked && Pad.pointer()) {
                 PointerService.start(mContext);
             }
+            if (docked && !Dock.AUDIO_AUTO.equals(Dock.audioOutput()) && !mAudioRoutingApplied) {
+                applyAudioOutput();
+            }
             return;
         }
 
@@ -124,7 +173,85 @@ public final class DockController implements DisplayManager.DisplayListener {
         } else {
             handleUndocked();
         }
+        applyAudioOutput();
         LedSyncService.sync(mContext);
+    }
+
+    private void applyAudioOutput() {
+        if (mAudioManager == null) {
+            return;
+        }
+        final boolean docked = Displays.isDocked(mContext);
+        final String mode = Dock.audioOutput();
+        final List<AudioProductStrategy> strategies = getRoutableStrategies();
+        if (strategies.isEmpty()) {
+            return;
+        }
+
+        if (!docked || Dock.AUDIO_AUTO.equals(mode)) {
+            if (!mAudioRoutingApplied) {
+                return;
+            }
+            for (AudioProductStrategy strategy : strategies) {
+                mAudioManager.removePreferredDeviceForStrategy(strategy);
+            }
+            mAudioRoutingApplied = false;
+            Log.i(TAG, "audio output: cleared preferred routing");
+            return;
+        }
+
+        final AudioDeviceInfo target = Dock.AUDIO_DEVICE.equals(mode)
+                ? findOutputDevice(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+                : findOutputDevice(AudioDeviceInfo.TYPE_HDMI,
+                        AudioDeviceInfo.TYPE_HDMI_ARC,
+                        AudioDeviceInfo.TYPE_HDMI_EARC);
+        if (target == null) {
+            if (mAudioRoutingApplied) {
+                for (AudioProductStrategy strategy : strategies) {
+                    mAudioManager.removePreferredDeviceForStrategy(strategy);
+                }
+                mAudioRoutingApplied = false;
+            }
+            return;
+        }
+
+        final AudioDeviceAttributes attrs = new AudioDeviceAttributes(
+                target.getInternalType(), target.getAddress());
+        for (AudioProductStrategy strategy : strategies) {
+            mAudioManager.setPreferredDeviceForStrategy(strategy, attrs);
+        }
+        mAudioRoutingApplied = true;
+        Log.i(TAG, "audio output: routed to " + mode + " (type=" + target.getType() + ")");
+    }
+
+    private List<AudioProductStrategy> getRoutableStrategies() {
+        final List<AudioProductStrategy> out = new ArrayList<>();
+        final Set<Integer> seenIds = new HashSet<>();
+        for (int usage : ROUTED_USAGES) {
+            final AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(usage)
+                    .build();
+            final AudioProductStrategy strategy =
+                    AudioProductStrategy.getAudioProductStrategyForAudioAttributes(
+                            attrs, false);
+            if (strategy != null && seenIds.add(strategy.getId())) {
+                out.add(strategy);
+            }
+        }
+        return out;
+    }
+
+    private AudioDeviceInfo findOutputDevice(int... types) {
+        final AudioDeviceInfo[] devices = mAudioManager.getDevices(
+                AudioManager.GET_DEVICES_OUTPUTS);
+        for (int wantedType : types) {
+            for (AudioDeviceInfo dev : devices) {
+                if (dev.getType() == wantedType) {
+                    return dev;
+                }
+            }
+        }
+        return null;
     }
 
     private void handleDocked() {

@@ -24,7 +24,9 @@ import org.ashfall.parts.ipc.Props;
 public final class Dock {
 
     public static final String DISPLAY_MODE = "persist.ashfall.dock.display_mode";
+    public static final String AUDIO_OUTPUT = "persist.ashfall.dock.audio_output";
     public static final String AUTO_POINTER = "persist.ashfall.dock.auto_pointer";
+    public static final String INTERNAL_GAMEPAD = "persist.ashfall.dock.internal_gamepad";
     public static final String LED_OFF = "persist.ashfall.dock.led_off";
 
     public static final String UI_DOCKED = "ashfall.ui.docked";
@@ -33,6 +35,10 @@ public final class Dock {
     public static final String MODE_DEFAULT = "default";
     public static final String MODE_KEEP_EXTERNAL_ON = "keep_external_on";
     public static final String MODE_EXTERNAL_ONLY = "external_only";
+
+    public static final String AUDIO_AUTO = "auto";
+    public static final String AUDIO_EXTERNAL = "external";
+    public static final String AUDIO_DEVICE = "device";
 
     /** Sentinel value in Prefs meaning "do not change preset on dock/undock". */
     public static final String PRESET_UNCHANGED = "";
@@ -59,12 +65,36 @@ public final class Dock {
         Props.pokeSystemProperties();
     }
 
+    public static String audioOutput() {
+        final String mode = Props.get(AUDIO_OUTPUT, AUDIO_AUTO);
+        if (AUDIO_EXTERNAL.equals(mode) || AUDIO_DEVICE.equals(mode)) {
+            return mode;
+        }
+        return AUDIO_AUTO;
+    }
+
+    public static void setAudioOutput(String mode) {
+        if (AUDIO_EXTERNAL.equals(mode) || AUDIO_DEVICE.equals(mode)) {
+            Props.set(AUDIO_OUTPUT, mode);
+        } else {
+            Props.set(AUDIO_OUTPUT, AUDIO_AUTO);
+        }
+    }
+
     public static boolean autoPointer() {
         return Props.getBoolean(AUTO_POINTER, false);
     }
 
     public static void setAutoPointer(boolean enabled) {
         Props.set(AUTO_POINTER, enabled ? "1" : "0");
+    }
+
+    public static boolean internalGamepad() {
+        return Props.getBoolean(INTERNAL_GAMEPAD, false);
+    }
+
+    public static void setInternalGamepad(boolean enabled) {
+        Props.set(INTERNAL_GAMEPAD, enabled ? "1" : "0");
     }
 
     public static boolean ledOff() {

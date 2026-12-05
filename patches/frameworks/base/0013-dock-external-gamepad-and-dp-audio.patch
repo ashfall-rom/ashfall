@@ -1,0 +1,384 @@
+From 1aab40b084ba1a1ad0b7d8aa07e583cc09b60082 Mon Sep 17 00:00:00 2001
+From: T3Code <t3code-bot@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 15:34:16 +0100
+Subject: [PATCH] ashfall: keep external gamepads and DP audio active while
+ docked
+
+Change-Id: I7289144037bd6a2bfbc2c88c9e63919b3be2ea5d
+---
+ .../display/DisplayManagerInternal.java       |  7 ++
+ .../android/server/WiredAccessoryManager.java | 97 +++++++++++++------
+ .../server/display/DisplayManagerService.java | 21 ++++
+ .../server/input/InputManagerService.java     |  1 +
+ .../input/NativeInputManagerService.java      |  5 +
+ .../server/policy/PhoneWindowManager.java     | 10 +-
+ ...droid_server_input_InputManagerService.cpp | 34 +++++--
+ 7 files changed, 136 insertions(+), 39 deletions(-)
+
+diff --git a/core/java/android/hardware/display/DisplayManagerInternal.java b/core/java/android/hardware/display/DisplayManagerInternal.java
+index 7067a3682..cb1872d2e 100644
+--- a/core/java/android/hardware/display/DisplayManagerInternal.java
++++ b/core/java/android/hardware/display/DisplayManagerInternal.java
+@@ -621,6 +621,13 @@ public abstract class DisplayManagerInternal {
+         return false;
+     }
+ 
++    /**
++     * Returns true if any connected external display is currently on / awake.
++     */
++    public boolean hasAwakeExternalDisplay() {
++        return false;
++    }
++
+     /**
+      * Describes a request for overriding the brightness of a single display.
+      */
+diff --git a/services/core/java/com/android/server/WiredAccessoryManager.java b/services/core/java/com/android/server/WiredAccessoryManager.java
+index 0bfbf2cbb..06e57e43e 100644
+--- a/services/core/java/com/android/server/WiredAccessoryManager.java
++++ b/services/core/java/com/android/server/WiredAccessoryManager.java
+@@ -47,7 +47,10 @@ import java.io.FileNotFoundException;
+ import java.io.FileReader;
+ import java.io.IOException;
+ import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Comparator;
+ import java.util.HashMap;
++import java.util.Iterator;
+ import java.util.List;
+ import java.util.Locale;
+ 
+@@ -120,8 +123,8 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
+         mUseDevInputEventForAudioJack =
+                 context.getResources().getBoolean(R.bool.config_useDevInputEventForAudioJack);
+ 
+-        mExtconObserver = new WiredAccessoryExtconObserver();
+         mObserver = new WiredAccessoryObserver();
++        mExtconObserver = new WiredAccessoryExtconObserver();
+     }
+ 
+     private void onSystemReady() {
+@@ -160,13 +163,15 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
+             }
+         }
+ 
+-        if (ExtconUEventObserver.extconExists() && mExtconObserver.uEventCount() > 0
+-                && mObserver.uEventCount() == 0) {
++        if (ExtconUEventObserver.extconExists() && mExtconObserver.uEventCount() > 0) {
+             if (mUseDevInputEventForAudioJack) {
+                 Log.w(TAG, "Both input event and extcon are used for audio jack,"
+                         + " please just choose one.");
+             }
+             mExtconObserver.init();
++            if (mObserver.hasDpAudio()) {
++                mObserver.init();
++            }
+         } else {
+             mObserver.init();
+         }
+@@ -448,6 +453,15 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
+             return mUEventInfo.size();
+         }
+ 
++        boolean hasDpAudio() {
++            for (UEventInfo uei : mUEventInfo) {
++                if (uei.getDevName().startsWith(NAME_DP_AUDIO)) {
++                    return true;
++                }
++            }
++            return false;
++        }
++
+         void init() {
+             synchronized (mLock) {
+                 if (LOG) Slog.v(TAG, "init()");
+@@ -686,42 +700,59 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
+             }
+ 
+             private void checkDevIndex(int devIndex) {
+-                int index = 0;
+-                char[] buffer = new char[1024];
+-
+-                while (true) {
+-                    String devPath = String.format(Locale.US,
+-                            "/sys/devices/platform/soc/%s/extcon/extcon%d/name",
+-                            NAME_DP_AUDIO, devIndex);
++                final File extconRoot = new File(String.format(Locale.US,
++                        "/sys/devices/platform/soc/%s/extcon", NAME_DP_AUDIO));
++                final File[] entries = extconRoot.listFiles();
++                if (entries == null || entries.length == 0) {
+                     if (LOG) {
+-                        Slog.v(TAG, "checkDevIndex " + devPath);
++                        Slog.v(TAG, "extcon dir " + extconRoot + " not found");
+                     }
+-
+-                    File f = new File(devPath);
+-                    if (!f.exists()) {
+-                        Slog.e(TAG, "file " + devPath + " not found");
+-                        break;
++                    return;
++                }
++                Arrays.sort(entries, Comparator.comparingInt(
++                        file -> parseExtconIndex(file.getName())));
++
++                int matchIndex = 0;
++                final char[] buffer = new char[1024];
++                for (File entry : entries) {
++                    final int kernelIndex = parseExtconIndex(entry.getName());
++                    if (kernelIndex < 0) {
++                        continue;
+                     }
+-
+-                    try {
+-                        FileReader file = new FileReader(f);
+-                        int len = file.read(buffer, 0, 1024);
+-                        file.close();
+-
+-                        String devName = (new String(buffer, 0, len)).trim();
+-                        if (devName.startsWith(NAME_DP_AUDIO) && index == devIndex) {
+-                            mDevIndex = devIndex;
+-                            break;
+-                        } else {
+-                            index++;
++                    final File nameFile = new File(entry, "name");
++                    if (!nameFile.exists()) {
++                        continue;
++                    }
++                    try (FileReader file = new FileReader(nameFile)) {
++                        final int len = file.read(buffer, 0, buffer.length);
++                        if (len <= 0) {
++                            continue;
++                        }
++                        final String devName = new String(buffer, 0, len).trim();
++                        if (devName.startsWith(NAME_DP_AUDIO)) {
++                            if (matchIndex == devIndex) {
++                                mDevIndex = kernelIndex;
++                                return;
++                            }
++                            matchIndex++;
+                         }
+                     } catch (Exception e) {
+                         Slog.e(TAG, "checkDevIndex exception", e);
+-                        break;
+                     }
+                 }
+             }
+ 
++            private int parseExtconIndex(String name) {
++                if (name == null || !name.startsWith("extcon")) {
++                    return -1;
++                }
++                try {
++                    return Integer.parseInt(name.substring("extcon".length()));
++                } catch (NumberFormatException e) {
++                    return -1;
++                }
++            }
++
+             private void checkCableIndex(int cableIndex) {
+                 if (mDevIndex == -1) {
+                     return;
+@@ -833,6 +864,14 @@ final class WiredAccessoryManager implements WiredAccessoryCallbacks {
+                     ExtconInfo.EXTCON_HDMI,
+                     ExtconInfo.EXTCON_LINE_OUT,
+             });
++            if (mObserver.hasDpAudio()) {
++                final Iterator<ExtconInfo> it = mExtconInfos.iterator();
++                while (it.hasNext()) {
++                    if (it.next().getName().startsWith(NAME_DP_AUDIO)) {
++                        it.remove();
++                    }
++                }
++            }
+         }
+ 
+         private void init() {
+diff --git a/services/core/java/com/android/server/display/DisplayManagerService.java b/services/core/java/com/android/server/display/DisplayManagerService.java
+index 4d360b429..929eb54c2 100644
+--- a/services/core/java/com/android/server/display/DisplayManagerService.java
++++ b/services/core/java/com/android/server/display/DisplayManagerService.java
+@@ -2931,6 +2931,20 @@ public final class DisplayManagerService extends SystemService {
+         return found[0];
+     }
+ 
++    @GuardedBy("mSyncRoot")
++    private boolean hasAwakeExternalDisplayLocked() {
++        final boolean[] found = new boolean[1];
++        mLogicalDisplayMapper.forEachLocked(display -> {
++            if (!found[0] && display.isValidLocked() && display.isEnabledLocked()
++                    && display.getDisplayInfoLocked().type == Display.TYPE_EXTERNAL
++                    && Display.isOnState(mDisplayStates.get(
++                            display.getDisplayIdLocked(), Display.STATE_UNKNOWN))) {
++                found[0] = true;
++            }
++        });
++        return found[0];
++    }
++
+     @GuardedBy("mSyncRoot")
+     private boolean isAshFallKeepExternalOnLocked() {
+         return getAshFallDockDisplayModeLocked() == ASHFALL_DOCK_DISPLAY_KEEP_EXTERNAL_ON
+@@ -6794,6 +6808,13 @@ public final class DisplayManagerService extends SystemService {
+             }
+         }
+ 
++        @Override
++        public boolean hasAwakeExternalDisplay() {
++            synchronized (mSyncRoot) {
++                return hasAwakeExternalDisplayLocked();
++            }
++        }
++
+ 
+         @Override
+         public boolean requestPowerState(int groupId, DisplayPowerRequest request,
+diff --git a/services/core/java/com/android/server/input/InputManagerService.java b/services/core/java/com/android/server/input/InputManagerService.java
+index fae546b85..80e0446e2 100644
+--- a/services/core/java/com/android/server/input/InputManagerService.java
++++ b/services/core/java/com/android/server/input/InputManagerService.java
+@@ -4124,6 +4124,7 @@ public class InputManagerService extends IInputManager.Stub
+             }
+             mNative.setNonInteractiveDisplays(
+                     nonInteractiveDisplays.stream().mapToInt(Integer::intValue).toArray());
++            mNative.setAnyDisplayInteractive(globallyInteractive);
+             mBatteryController.onInteractiveChanged(globallyInteractive);
+             mKeyboardBacklightController.onInteractiveChanged(globallyInteractive);
+         }
+diff --git a/services/core/java/com/android/server/input/NativeInputManagerService.java b/services/core/java/com/android/server/input/NativeInputManagerService.java
+index ba43c1b3d..ed4257c50 100644
+--- a/services/core/java/com/android/server/input/NativeInputManagerService.java
++++ b/services/core/java/com/android/server/input/NativeInputManagerService.java
+@@ -180,6 +180,8 @@ interface NativeInputManagerService {
+ 
+     void setNonInteractiveDisplays(int[] displayIds);
+ 
++    default void setAnyDisplayInteractive(boolean anyInteractive) {}
++
+     void reloadCalibration();
+ 
+     void vibrate(int deviceId, long[] pattern, int[] amplitudes, int repeat, int token);
+@@ -547,6 +549,9 @@ interface NativeInputManagerService {
+         @Override
+         public native void setNonInteractiveDisplays(int[] displayIds);
+ 
++        @Override
++        public native void setAnyDisplayInteractive(boolean anyInteractive);
++
+         @Override
+         public native void reloadCalibration();
+ 
+diff --git a/services/core/java/com/android/server/policy/PhoneWindowManager.java b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+index f8e15883f..25afdc581 100644
+--- a/services/core/java/com/android/server/policy/PhoneWindowManager.java
++++ b/services/core/java/com/android/server/policy/PhoneWindowManager.java
+@@ -4906,7 +4906,9 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+                 awakenDreams();
+             }
+             hideRecentApps(false, true);
+-        } else if (mDefaultDisplayPolicy.isScreenOnFully()) {
++        } else if (mDefaultDisplayPolicy.isScreenOnFully()
++                || (mDisplayManagerInternal != null
++                        && mDisplayManagerInternal.hasAwakeExternalDisplay())) {
+             // Otherwise, just launch Home
+             startDockOrHome(displayId, true /*fromHomeKey*/, awakenFromDreams);
+         }
+@@ -5913,6 +5915,12 @@ public class PhoneWindowManager implements WindowManagerPolicy {
+     }
+ 
+     private boolean shouldDispatchInputWhenNonInteractive(int displayId, int keyCode) {
++        // External gamepads / keyboards have no associated displayId; allow them whenever any
++        // external display is awake, even if the built-in display is turned off.
++        if (displayId == INVALID_DISPLAY && mDisplayManagerInternal != null
++                && mDisplayManagerInternal.hasAwakeExternalDisplay()) {
++            return true;
++        }
+         // Apply the default display policy to unknown displays as well.
+         final boolean isDefaultDisplay = displayId == DEFAULT_DISPLAY
+                 || displayId == INVALID_DISPLAY;
+diff --git a/services/core/jni/com_android_server_input_InputManagerService.cpp b/services/core/jni/com_android_server_input_InputManagerService.cpp
+index 79fccc78f..edd016356 100644
+--- a/services/core/jni/com_android_server_input_InputManagerService.cpp
++++ b/services/core/jni/com_android_server_input_InputManagerService.cpp
+@@ -396,6 +396,7 @@ public:
+     void setForceShowTouchesOnDisplay(ui::LogicalDisplayId displayId, bool enabled);
+     void setVolumeKeysRotation(int mode);
+     void setNonInteractiveDisplays(const std::set<ui::LogicalDisplayId>& displayIds);
++    void setAnyDisplayInteractive(bool anyInteractive);
+     void reloadCalibration();
+     void reloadPointerIcons();
+     void requestPointerCapture(const sp<IBinder>& windowToken, PointerCaptureMode mode);
+@@ -629,6 +630,7 @@ private:
+ 
+         // Displays which are non-interactive.
+         std::set<ui::LogicalDisplayId> nonInteractiveDisplays;
++        bool anyDisplayInteractive{true};
+     } mLocked GUARDED_BY(mLock);
+ 
+     void updateInactivityTimeoutLocked();
+@@ -1879,6 +1881,11 @@ void NativeInputManager::setNonInteractiveDisplays(
+     mLocked.nonInteractiveDisplays = displayIds;
+ }
+ 
++void NativeInputManager::setAnyDisplayInteractive(bool anyInteractive) {
++    std::scoped_lock _l(mLock);
++    mLocked.anyDisplayInteractive = anyInteractive;
++}
++
+ void NativeInputManager::reloadCalibration() {
+     mInputManager->getReader().requestRefreshConfiguration(
+             InputReaderConfiguration::Change::TOUCH_AFFINE_TRANSFORMATION);
+@@ -2083,19 +2090,20 @@ void NativeInputManager::handleInterceptActions(jint wmActions, nsecs_t when,
+ }
+ 
+ bool NativeInputManager::isDisplayInteractive(ui::LogicalDisplayId displayId) {
+-    // If an input event doesn't have an associated id, use the default display id
++    std::scoped_lock _l(mLock);
++    // Unassociated devices (e.g. external gamepads/keyboards) use INVALID; treat them as
++    // interactive whenever either the default display or any other display is interactive.
+     if (displayId == ui::LogicalDisplayId::INVALID) {
++        if (mLocked.anyDisplayInteractive) {
++            return true;
++        }
+         displayId = ui::LogicalDisplayId::DEFAULT;
+     }
+ 
+-    { // acquire lock
+-        std::scoped_lock _l(mLock);
+-
+-        auto it = mLocked.nonInteractiveDisplays.find(displayId);
+-        if (it != mLocked.nonInteractiveDisplays.end()) {
+-            return false;
+-        }
+-    } // release lock
++    auto it = mLocked.nonInteractiveDisplays.find(displayId);
++    if (it != mLocked.nonInteractiveDisplays.end()) {
++        return false;
++    }
+ 
+     return true;
+ }
+@@ -3010,6 +3018,13 @@ static void nativeSetNonInteractiveDisplays(JNIEnv* env, jobject nativeImplObj,
+     im->setNonInteractiveDisplays(logicalDisplayIds);
+ }
+ 
++static void nativeSetAnyDisplayInteractive(JNIEnv* env, jobject nativeImplObj,
++                                           jboolean anyInteractive) {
++    NativeInputManager* im = getNativeInputManager(env, nativeImplObj);
++
++    im->setAnyDisplayInteractive(anyInteractive);
++}
++
+ static void nativeReloadCalibration(JNIEnv* env, jobject nativeImplObj) {
+     NativeInputManager* im = getNativeInputManager(env, nativeImplObj);
+ 
+@@ -3745,6 +3760,7 @@ static const JNINativeMethod gInputManagerMethods[] = {
+         {"setForceShowTouchesOnDisplay", "(IZ)V", (void*)nativeSetForceShowTouchesOnDisplay},
+         {"setVolumeKeysRotation", "(I)V", (void*)nativeSetVolumeKeysRotation},
+         {"setNonInteractiveDisplays", "([I)V", (void*)nativeSetNonInteractiveDisplays},
++        {"setAnyDisplayInteractive", "(Z)V", (void*)nativeSetAnyDisplayInteractive},
+         {"reloadCalibration", "()V", (void*)nativeReloadCalibration},
+         {"vibrate", "(I[J[III)V", (void*)nativeVibrate},
+         {"vibrateCombined", "(I[JLandroid/util/SparseArray;II)V", (void*)nativeVibrateCombined},
+-- 
+2.56.0
+

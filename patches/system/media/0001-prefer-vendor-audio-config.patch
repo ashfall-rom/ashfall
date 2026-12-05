@@ -1,0 +1,32 @@
+From fcd8b43751cc52821fb244a919cb9d25a451457f Mon Sep 17 00:00:00 2001
+From: T3Code <t3code-bot@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 16:08:42 +0100
+Subject: [PATCH] audio: search /vendor/etc/audio before /vendor/etc
+
+Change-Id: Idb6b2921d694ef2e1e9923560deb30994029c246
+---
+ audio/include/system/audio_config.h | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/audio/include/system/audio_config.h b/audio/include/system/audio_config.h
+index 6117f21..5286843 100644
+--- a/audio/include/system/audio_config.h
++++ b/audio/include/system/audio_config.h
+@@ -33,11 +33,12 @@ static inline std::vector<std::string> audio_get_configuration_paths() {
+     static const std::vector<std::string> paths = []() {
+         char value[PROPERTY_VALUE_MAX] = {};
+         if (property_get("ro.boot.product.vendor.sku", value, "") <= 0) {
+-            return std::vector<std::string>({"/odm/etc", "/vendor/etc", "/system/etc"});
++            return std::vector<std::string>({
++                    "/odm/etc", "/vendor/etc/audio", "/vendor/etc", "/system/etc"});
+         } else {
+             return std::vector<std::string>({
+                     "/odm/etc", std::string("/vendor/etc/audio/sku_") + value,
+-                    "/vendor/etc", "/system/etc"});
++                    "/vendor/etc/audio", "/vendor/etc", "/system/etc"});
+         }
+     }();
+     return paths;
+-- 
+2.56.0
+

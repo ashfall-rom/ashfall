@@ -254,7 +254,7 @@ struct daemon {
     bool fusion_device; /* the uinput device currently is the fusion pad */
     bool grabbed;       /* a tester owns GRAB ON */
     bool rumble;        /* the uinput device really advertises EV_FF */
-    bool screen_on;     /* debug.tracing.screen_state != 1 (#233) */
+    bool mcu_wanted;    /* input_mcu_wanted(): screen on or docked override (#233) */
 
     /* External-display gamepad pointer (#131): mapping logic plus the switch
      * latch it shares with persist.ashfall.pad.pointer.  #250 gives every
@@ -2478,11 +2478,11 @@ static int props_refresh_ms(const struct daemon *d, int64_t now)
 static void daemon_tick(struct daemon *d)
 {
     int64_t now = ah_now_ms();
-    bool screen_on = input_screen_is_on();
+    bool mcu_wanted = input_mcu_wanted();
 
-    if (screen_on != d->screen_on) {
-        d->screen_on = screen_on;
-        if (!screen_on) {
+    if (mcu_wanted != d->mcu_wanted) {
+        d->mcu_wanted = mcu_wanted;
+        if (!mcu_wanted) {
             if (d->mcu_fd >= 0) {
                 mcu_release_state(d);
                 close(d->mcu_fd);
@@ -2492,7 +2492,7 @@ static void daemon_tick(struct daemon *d)
             }
         } else {
             d->last_mcu_ms = 0;
-            ah_logf(AH_LOG_INFO, "MCU UART enabled (screen on)");
+            ah_logf(AH_LOG_INFO, "MCU UART enabled");
         }
     }
 
@@ -2615,7 +2615,7 @@ static void daemon_tick(struct daemon *d)
         }
     }
 
-    if (d->screen_on)
+    if (d->mcu_wanted)
         mcu_connect(d);
 
     if (d->mcu_fd >= 0 && d->good_frames &&
@@ -2718,7 +2718,7 @@ int main(void)
     }
     d.last_scan_ms = ah_now_ms();
     d.last_event_ms = d.last_scan_ms;
-    d.screen_on = input_screen_is_on();
+    d.mcu_wanted = input_mcu_wanted();
     ah_logf(AH_LOG_INFO, "fusion: %s", d.fusion.enabled ? "on" : "off");
     d.pointer_consume_prev = pointer_consume(&d);
 

@@ -59,13 +59,20 @@ public class DockingActivity extends PartsActivity {
                 Dock.MODE_KEEP_EXTERNAL_ON,
                 Dock.MODE_EXTERNAL_ONLY,
         };
+        private static final String[] AUDIO_OUTPUT_VALUES = {
+                Dock.AUDIO_AUTO,
+                Dock.AUDIO_EXTERNAL,
+                Dock.AUDIO_DEVICE,
+        };
 
         private Preference mDisplayModeRow;
+        private Preference mAudioOutputRow;
         private Preference mDockFanRow;
         private Preference mUndockFanRow;
         private Preference mDockPowerRow;
         private Preference mUndockPowerRow;
         private SwitchPreferenceCompat mAutoPointer;
+        private SwitchPreferenceCompat mInternalGamepad;
         private SwitchPreferenceCompat mLedOff;
 
         @Override
@@ -85,6 +92,15 @@ public class DockingActivity extends PartsActivity {
                 return true;
             });
             displayCat.addPreference(mDisplayModeRow);
+
+            mAudioOutputRow = new Preference(requireContext());
+            mAudioOutputRow.setKey("docking_audio_output");
+            mAudioOutputRow.setTitle(R.string.docking_audio_title);
+            mAudioOutputRow.setOnPreferenceClickListener(pref -> {
+                showAudioOutputDialog();
+                return true;
+            });
+            displayCat.addPreference(mAudioOutputRow);
 
             final PreferenceCategory presetsCat = new PreferenceCategory(requireContext());
             presetsCat.setTitle(R.string.docking_category_presets);
@@ -141,6 +157,16 @@ public class DockingActivity extends PartsActivity {
             });
             accessoriesCat.addPreference(mAutoPointer);
 
+            mInternalGamepad = new SwitchPreferenceCompat(requireContext());
+            mInternalGamepad.setKey("docking_internal_gamepad");
+            mInternalGamepad.setTitle(R.string.docking_internal_gamepad_title);
+            mInternalGamepad.setSummary(R.string.docking_internal_gamepad_summary);
+            mInternalGamepad.setOnPreferenceChangeListener((pref, newValue) -> {
+                Dock.setInternalGamepad(Boolean.TRUE.equals(newValue));
+                return true;
+            });
+            accessoriesCat.addPreference(mInternalGamepad);
+
             mLedOff = new SwitchPreferenceCompat(requireContext());
             mLedOff.setKey("docking_led_off");
             mLedOff.setTitle(R.string.docking_led_off_title);
@@ -165,6 +191,7 @@ public class DockingActivity extends PartsActivity {
         private void refresh() {
             final String mode = Dock.displayMode();
             mDisplayModeRow.setSummary(displayModeSummary(mode));
+            mAudioOutputRow.setSummary(audioOutputSummary(Dock.audioOutput()));
 
             mDockFanRow.setSummary(fanPresetLabel(Prefs.dockFanPreset(requireContext()), false));
             mUndockFanRow.setSummary(fanPresetLabel(Prefs.undockFanPreset(requireContext()), true));
@@ -175,7 +202,44 @@ public class DockingActivity extends PartsActivity {
                     Prefs.undockPowerPreset(requireContext()), true));
 
             mAutoPointer.setChecked(Dock.autoPointer());
+            mInternalGamepad.setChecked(Dock.internalGamepad());
             mLedOff.setChecked(Dock.ledOff());
+        }
+
+        private String audioOutputSummary(String mode) {
+            if (Dock.AUDIO_EXTERNAL.equals(mode)) {
+                return getString(R.string.docking_audio_external_title);
+            }
+            if (Dock.AUDIO_DEVICE.equals(mode)) {
+                return getString(R.string.docking_audio_device_title);
+            }
+            return getString(R.string.docking_audio_auto_title);
+        }
+
+        private void showAudioOutputDialog() {
+            final String[] labels = {
+                    getString(R.string.docking_audio_auto_title),
+                    getString(R.string.docking_audio_external_title),
+                    getString(R.string.docking_audio_device_title),
+            };
+            final String current = Dock.audioOutput();
+            int checked = 0;
+            for (int i = 0; i < AUDIO_OUTPUT_VALUES.length; i++) {
+                if (AUDIO_OUTPUT_VALUES[i].equals(current)) {
+                    checked = i;
+                    break;
+                }
+            }
+            new AlertDialog.Builder(requireContext())
+                    .setTitle(R.string.docking_audio_title)
+                    .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                        Dock.setAudioOutput(AUDIO_OUTPUT_VALUES[which]);
+                        DockController.onSettingsChanged(requireContext());
+                        refresh();
+                        dialog.dismiss();
+                    })
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show();
         }
 
         private String displayModeSummary(String mode) {
