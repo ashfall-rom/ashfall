@@ -60,15 +60,13 @@ public final class DockController implements DisplayManager.DisplayListener {
 
     private static DockController sInstance;
 
+    // Keep the routed set small.  Every strategy we touch makes the audio policy re-evaluate an
+    // output patch, so media/game/navigation/assistant is enough for "Audio output"; alarms,
+    // ringtones and notifications stay where the platform put them.
     private static final int[] ROUTED_USAGES = {
             AudioAttributes.USAGE_MEDIA,
             AudioAttributes.USAGE_GAME,
             AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
-            AudioAttributes.USAGE_ASSISTANCE_SONIFICATION,
-            AudioAttributes.USAGE_ALARM,
-            AudioAttributes.USAGE_NOTIFICATION,
-            AudioAttributes.USAGE_NOTIFICATION_RINGTONE,
-            AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY,
             AudioAttributes.USAGE_ASSISTANT,
     };
 
@@ -78,20 +76,20 @@ public final class DockController implements DisplayManager.DisplayListener {
     private AudioManager mAudioManager;
     private boolean mRegistered;
     private boolean mAudioRoutingApplied;
+    private String mAppliedAudioKey;
+    private boolean mApplyingAudio;
+
+    private final Runnable mApplyAudioRunnable = this::applyAudioOutput;
 
     private final AudioDeviceCallback mAudioDeviceCallback = new AudioDeviceCallback() {
         @Override
         public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
-            if (Displays.isDocked(mContext)) {
-                applyAudioOutput();
-            }
+            scheduleAudioOutput();
         }
 
         @Override
         public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
-            if (Displays.isDocked(mContext)) {
-                applyAudioOutput();
-            }
+            scheduleAudioOutput();
         }
     };
 
@@ -177,51 +175,81 @@ public final class DockController implements DisplayManager.DisplayListener {
         LedSyncService.sync(mContext);
     }
 
-    private void applyAudioOutput() {
-        if (mAudioManager == null) {
+    /** Coalesce the burst of device callbacks that a dock/undock produces. */
+    private void scheduleAudioOutput() {
+        if (!Displays.isDocked(mContext)) {
             return;
         }
-        final boolean docked = Displays.isDocked(mContext);
-        final String mode = Dock.audioOutput();
-        final List<AudioProductStrategy> strategies = getRoutableStrategies();
-        if (strategies.isEmpty()) {
-            return;
-        }
+        mHandler.removeCallbacks(mApplyAudioRunnable);
+        mHandler.postDelayed(mApplyAudioRunnable, 300);
+    }
 
-        if (!docked || Dock.AUDIO_AUTO.equals(mode)) {
-            if (!mAudioRoutingApplied) {
+    private void applyAudioOutput() {
+        if (mAudioManager == null || mApplyingAudio) {
+            return;
+        }
+        mApplyingAudio = true;
+        try {
+            final boolean docked = Displays.isDocked(mContext);
+            final String mode = Dock.audioOutput();
+            final List<AudioProductStrategy> strategies = getRoutableStrategies();
+            if (strategies.isEmpty()) {
                 return;
             }
-            for (AudioProductStrategy strategy : strategies) {
-                mAudioManager.removePreferredDeviceForStrategy(strategy);
-            }
-            mAudioRoutingApplied = false;
-            Log.i(TAG, "audio output: cleared preferred routing");
-            return;
-        }
 
-        final AudioDeviceInfo target = Dock.AUDIO_DEVICE.equals(mode)
-                ? findOutputDevice(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
-                : findOutputDevice(AudioDeviceInfo.TYPE_HDMI,
-                        AudioDeviceInfo.TYPE_HDMI_ARC,
-                        AudioDeviceInfo.TYPE_HDMI_EARC);
-        if (target == null) {
-            if (mAudioRoutingApplied) {
-                for (AudioProductStrategy strategy : strategies) {
-                    mAudioManager.removePreferredDeviceForStrategy(strategy);
+            if (!docked || Dock.AUDIO_AUTO.equals(mode)) {
+                if (!mAudioRoutingApplied) {
+                    return;
                 }
-                mAudioRoutingApplied = false;
+                clearAudioRouting(strategies);
+                return;
             }
-            return;
-        }
 
-        final AudioDeviceAttributes attrs = new AudioDeviceAttributes(
-                target.getInternalType(), target.getAddress());
-        for (AudioProductStrategy strategy : strategies) {
-            mAudioManager.setPreferredDeviceForStrategy(strategy, attrs);
+            final AudioDeviceInfo target = Dock.AUDIO_DEVICE.equals(mode)
+                    ? findOutputDevice(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+                    : findOutputDevice(AudioDeviceInfo.TYPE_HDMI,
+                            AudioDeviceInfo.TYPE_HDMI_ARC,
+                            AudioDeviceInfo.TYPE_HDMI_EARC);
+            if (target == null) {
+                if (mAudioRoutingApplied) {
+                    clearAudioRouting(strategies);
+                }
+                return;
+            }
+
+            final String key = mode + "|" + target.getInternalType()
+                    + "|" + target.getAddress();
+            if (key.equals(mAppliedAudioKey)) {
+                return;
+            }
+
+            final AudioDeviceAttributes attrs = new AudioDeviceAttributes(
+                    target.getInternalType(), target.getAddress());
+            for (AudioProductStrategy strategy : strategies) {
+                mAudioManager.setPreferredDeviceForStrategy(strategy, attrs);
+            }
+            mAppliedAudioKey = key;
+            mAudioRoutingApplied = true;
+            Log.i(TAG, "audio output: routed to " + mode + " (type=" + target.getType() + ")");
+        } catch (RuntimeException e) {
+            // audioserver may be restarting (e.g. a HAL hiccup); never take the app down with it.
+            Log.w(TAG, "audio output: routing failed", e);
+        } finally {
+            mApplyingAudio = false;
         }
-        mAudioRoutingApplied = true;
-        Log.i(TAG, "audio output: routed to " + mode + " (type=" + target.getType() + ")");
+    }
+
+    private void clearAudioRouting(List<AudioProductStrategy> strategies) {
+        for (AudioProductStrategy strategy : strategies) {
+            try {
+                mAudioManager.removePreferredDeviceForStrategy(strategy);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "audio output: failed to clear strategy " + strategy.getId(), e);
+            }
+        }
+        mAudioRoutingApplied = false;
+        mAppliedAudioKey = null;
+        Log.i(TAG, "audio output: cleared preferred routing");
     }
 
     private List<AudioProductStrategy> getRoutableStrategies() {

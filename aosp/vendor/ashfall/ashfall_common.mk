@@ -31,6 +31,15 @@ PRODUCT_PRODUCT_PROPERTIES += \
     ro.ashfall.version=$(ASHFALL_VERSION) \
     ro.ashfall.build.id=$(ASHFALL_BUILD_ID)
 
+# Keep media on the normal PCM path.  The stock RP5 audio HAL's compress-offload
+# stream does not survive the DSP clock switch that happens when the built-in
+# panel powers off while docked (it loops on `resume (-61)` until audioserver's
+# HAL timeout aborts the process, which then wedges system_server).  PCM costs a
+# little more CPU but is the stable path; the setting is honoured by
+# AudioPolicyManager::isOffloadPossible().
+PRODUCT_PRODUCT_PROPERTIES += \
+    audio.offload.disable=1
+
 # ---------------------------------------------------------------------------
 # Hook points for later phases. Each line is intentionally commented out until
 # the directory it points at actually contains content, so that a plain GSI

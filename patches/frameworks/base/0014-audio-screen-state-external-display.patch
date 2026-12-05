@@ -1,0 +1,121 @@
+From 4f1c2d3e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d Mon Sep 17 00:00:00 2001
+From: T3Code <t3code-bot@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 17:05:00 +0100
+Subject: [PATCH] audio: keep the HAL clocks on while an external display is on
+
+The dock can leave the built-in panel powered off while the external
+display is still in use. AudioService only watched DEFAULT_DISPLAY and
+sent screen_state=off in that case. The RP5 vendor audio HAL takes that
+as a cue to switch DSP clocks, which loops on resume (-61) while an
+HDMI/DP compress-offload stream is active, until audioserver's HAL
+timeout aborts it and system_server follows.
+
+Treat any on physical display as screen-on for the audio HAL, and only
+send screen_state=off once every physical display is off.
+
+Change-Id: I1e2d3c4b5a69788796a5b4c3d2e1f00918273645
+---
+diff --git a/services/core/java/com/android/server/audio/AudioService.java b/services/core/java/com/android/server/audio/AudioService.java
+index 7f9555c77..dbcb3d171 100644
+--- a/services/core/java/com/android/server/audio/AudioService.java
++++ b/services/core/java/com/android/server/audio/AudioService.java
+@@ -1459,6 +1459,51 @@ public class AudioService extends IAudioService.Stub
+ 
+     private DisplayManager mDisplayManager;
+ 
++    // AshFall: the default display may be powered off while an external display (dock) stays on.
++    // The vendor audio HAL switches DSP clocks on "screen_state" changes; doing that while an
++    // HDMI/DP compress-offload stream is active makes it loop on resume (-61) and abort
++    // audioserver.  Treat "any physical display on" as screen-on so the audio path keeps its
++    // clocks while the user is still using the external display.
++    private boolean mLastAudioScreenStateOn = true;
++
++    private boolean isAnyPhysicalDisplayOn() {
++        final DisplayManager displayManager = mDisplayManager;
++        if (displayManager == null) {
++            return mLastAudioScreenStateOn;
++        }
++        for (Display display : displayManager.getDisplays()) {
++            if (display == null || display.getType() == Display.TYPE_VIRTUAL) {
++                continue;
++            }
++            final int state = display.getState();
++            if (state == Display.STATE_ON || state == Display.STATE_DOZE
++                    || state == Display.STATE_DOZE_SUSPEND || state == Display.STATE_VR) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    private void setScreenStateForAudio(boolean screenOn) {
++        if (screenOn == mLastAudioScreenStateOn) {
++            return;
++        }
++        mLastAudioScreenStateOn = screenOn;
++        if (mMonitorRotation) {
++            if (screenOn) {
++                RotationHelper.enable();
++            } else {
++                // reduce wakeups by only listening while a display is on
++                RotationHelper.disable();
++            }
++        }
++        AudioSystem.setParameters(screenOn ? "screen_state=on" : "screen_state=off");
++    }
++
++    private void updateScreenStateForAudio() {
++        setScreenStateForAudio(isAnyPhysicalDisplayOn());
++    }
++
+     private DisplayListener mDisplayListener =
+       new DisplayListener() {
+         @Override
+@@ -1469,22 +1514,7 @@ public class AudioService extends IAudioService.Stub
+ 
+         @Override
+         public void onDisplayChanged(int displayId) {
+-            if (displayId != Display.DEFAULT_DISPLAY) {
+-                return;
+-            }
+-            int displayState = mDisplayManager.getDisplay(Display.DEFAULT_DISPLAY).getState();
+-            if (displayState == Display.STATE_ON) {
+-                if (mMonitorRotation) {
+-                    RotationHelper.enable();
+-                }
+-                AudioSystem.setParameters("screen_state=on");
+-            } else {
+-                if (mMonitorRotation) {
+-                    //reduce wakeups (save current) by only listening when display is on
+-                    RotationHelper.disable();
+-                }
+-                AudioSystem.setParameters("screen_state=off");
+-            }
++            updateScreenStateForAudio();
+         }
+       };
+ 
+@@ -12363,16 +12393,12 @@ public class AudioService extends IAudioService.Stub
+                     || action.equals(BluetoothHeadset.ACTION_AUDIO_STATE_CHANGED)) {
+                 mDeviceBroker.postReceiveBtEvent(intent);
+             } else if (action.equals(Intent.ACTION_SCREEN_ON)) {
+-                if (mMonitorRotation) {
+-                    RotationHelper.enable();
+-                }
+-                AudioSystem.setParameters("screen_state=on");
++                // The default display may already be off while an external display is on; the
++                // display listener will confirm.  Force on here so a late display update cannot
++                // turn the audio clocks off under an active HDMI/DP stream.
++                setScreenStateForAudio(true);
+             } else if (action.equals(Intent.ACTION_SCREEN_OFF)) {
+-                if (mMonitorRotation) {
+-                    //reduce wakeups (save current) by only listening when display is on
+-                    RotationHelper.disable();
+-                }
+-                AudioSystem.setParameters("screen_state=off");
++                updateScreenStateForAudio();
+             } else if (action.equals(Intent.ACTION_CONFIGURATION_CHANGED)) {
+                 sendMsg(mAudioHandler,
+                         MSG_CONFIGURATION_CHANGED,
+-- 
+2.56.0

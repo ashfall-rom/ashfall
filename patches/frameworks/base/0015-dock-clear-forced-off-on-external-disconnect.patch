@@ -1,0 +1,36 @@
+From 5a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d Mon Sep 17 00:00:00 2001
+From: T3Code <t3code-bot@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 17:06:00 +0100
+Subject: [PATCH] display: hand the built-in panel back as the dock disconnects
+
+In external-only mode the built-in display is forced off while the dock
+display is present. The disconnect callback ran while the mapper still
+reported the dock display, so the forced-off flag survived the unplug
+and the device spent a moment with no active display before the next
+power update. Clear the flag as soon as a non-default display starts
+disconnecting.
+
+Change-Id: I2f3e4d5c6b7a88990a1b2c3d4e5f60718293a4b5
+---
+diff --git a/services/core/java/com/android/server/display/DisplayManagerService.java b/services/core/java/com/android/server/display/DisplayManagerService.java
+index 929eb54c2..cbae31090 100644
+--- a/services/core/java/com/android/server/display/DisplayManagerService.java
++++ b/services/core/java/com/android/server/display/DisplayManagerService.java
+@@ -2632,6 +2632,15 @@ public final class DisplayManagerService extends SystemService {
+     private void handleLogicalDisplayDisconnectedPostProcessLocked(LogicalDisplay display) {
+         scheduleTraversalLocked(false);
+         mExternalDisplayPolicy.handleLogicalDisplayDisconnectedLocked(display);
++        // AshFall: hand the built-in panel back as soon as the dock display starts going away.
++        // Waiting for the mapper to drop it leaves the device with no active display for a
++        // moment, which stalls the display commit and the vendor audio clock switch.
++        if (display != null
++                && display.getDisplayIdLocked() != Display.DEFAULT_DISPLAY
++                && mAshFallInternalDisplayForcedOff) {
++            mAshFallInternalDisplayForcedOff = false;
++            postAshFallPowerStateChangedLocked();
++        }
+         clearAshFallForcedOffIfUndockedLocked();
+     }
+ 
+-- 
+2.56.0
