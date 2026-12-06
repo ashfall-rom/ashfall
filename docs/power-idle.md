@@ -25,6 +25,11 @@ AshFall side, and what is left (which is mostly vendor/kernel, see #255).
 > WiFi-off `s2idle` holds **`-45.4 mA` (`~0.95 %/h`)** with zero spurious
 > wakeups.
 
+> **#255 §1 (WLAN PCIe D3cold) is still open and vendor-side.**  The failing
+> callback is in the stock `cnss2`/`wlan.ko` modules, not in the GSI; §6e
+> records the live triage, the exact vendor ask, and what still has to be
+> measured on hardware.
+
 ## 1. Why the bench number was wrong
 
 With the charger attached the USB PHY never transitions to L2
@@ -154,7 +159,7 @@ idle floor.  Everything below is a measurement, not a guess:
 | WiFi + Bluetooth | both off, `usb.config=none` | **-14 mA only** (136 mA) |
 | displays | both `state OFF` | excluded |
 | suspend entry | `mem_sleep`, monotonic-vs-wall drift | s2idle entered ~63 % of the time |
-| WLAN PCIe runtime PM | `power/control=auto` on `0000:01:00.0` | no help (173 mA) |
+| WLAN PCIe runtime PM | `power/control=auto` on `0000:01:00.0` | no help (173 mA), and no D3cold fix (§6e) |
 | the SoC in s2idle | awake-vs-suspended current | **saves ~3 mA**, i.e. nothing |
 
 What stands out and has **not** been measured cleanly yet:
@@ -293,6 +298,14 @@ re-pair it with `usb2-on` or a reboot, so the USB port keeps charging.
 
 ## 6. Open (vendor/kernel, tracked in #255)
 
+§2 (`wfdhdcp` SIGSYS/churn) in `a5221a4` plus
+`patches/frameworks/av/0001-mediadrm-skip-disabled-wfdhdcp.patch` and §4
+(`ro.debuggable=0`) in `1f967f2` are fixed on main and are no longer open. §3
+has a shipped mitigation in `a5221a4` (`a800000.ssusb/mode=none`,
+`1d84000.ufshc/spm_lvl=5`) that removes the host-controller polling, but the
+plugged-in, screen-off suspend acceptance was not re-measured, so §3 still
+needs that re-check. §1 remains, and §6e scopes it to the vendor modules.
+
 * **Naming the timerfd owner (done).**  `debug.ashfall.trace` (§6b) records
   `power:wakeup_source_activate`, which carries the *task* that armed the
   source.  A clean 95 s window on battery, marker-delimited:
@@ -335,12 +348,12 @@ re-pair it with `usb2-on` or a reboot, so the USB port keeps charging.
   awake time.  The next step is a `wakeup_sources` diff over an unplugged idle
   window (event_count per source), which is exactly the `event_count` column
   in the same snapshot.
-* `cnss_pci 0000:01:00.0 ... pci_pm_suspend ... -11` and the D3cold resume
-  failure (#255 §1).
-* `qcom_rx_wakelock` (19 in 20 min) and `mhi0` (2): the WLAN RX path and the
-  modem PCIe endpoint waking the AP.
-* `a800000.ssusb` cannot suspend while charging (#255 §3), which is also why
-  this class of bug is invisible on the bench.
+* **WLAN PCIe suspend/resume (#255 §1) - vendor-side only.**
+  `cnss_pci 0000:01:00.0 ... pci_pm_suspend ... -11` and the D3cold resume
+  failure are returned by the stock `cnss2`/`wlan.ko` callbacks, so the GSI
+  cannot fix them; the exact vendor ask is in §6e.
+  `qcom_rx_wakelock` (19 in 20 min) and `mhi0` (2) are the same endpoint's
+  RX/modem-over-PCIe path, so they are covered by the same vendor fix.
 
 ## 6d. Root cause and system-side fixes (2026-11-28)
 
@@ -432,6 +445,93 @@ why `s2idle` saved only ~3 mA and why the SoC burned ~150–197 mA screen-off:
   `2-0038/fts_hw_reset`, `ipc_logging/*/log_cont`, unbounded
   `/sys/power/wakeup_count`, or `dapm/*`, and never unbind `a800000.ssusb`,
   `a600000.dwc3`, `2-0038`, or remove PCIe `0000:01:00.0`.
+
+## 6e. WLAN PCIe suspend/resume (#255 §1): vendor-side only
+
+### What the kernel does
+
+`0000:01:00.0` is the QCA6390 (`17cb:1101`) behind `cnss_pci`.  The failing
+callback is the vendor bridge, not a GSI component:
+
+```
+cnss_pci_suspend()                         (cnss2.ko)
+  -> wlan_hdd_bus_suspend()                (wlan.ko)
+  or -> cnss_pci_set_mhi_state(CNSS_MHI_SUSPEND)
+  -> any non-zero result is rewritten to -EAGAIN
+```
+
+The PM core reports that as `Callback failed on 0000:01:00.0 in
+pci_pm_suspend ... returned -11` and aborts the whole suspend.  On the resume
+side `cnss_pci_resume()` / `cnss_pci_resume_noirq()` then touches PCI config
+space while the endpoint is still in D3cold, producing `can't change power
+state from D3cold to D0 (config space inaccessible)` and re-running WiFi init.
+Both functions live in the stock vendor modules; AshFall builds only the GSI
+(no kernel fork, `docs/phase6.md`).
+
+### System-side work that was ruled out
+
+Live triage on the available RP5 (`2f184581`, screen asleep, charger attached,
+`CP2A.260605.016`, kernel `5.15.148-android13-8-gbfe94e95c709`):
+
+| probe | result |
+|---|---|
+| endpoint + root port `power/control=on` (the `wifi-pm-on` powertest) | new D3cold prints over 60 s: **0**.  But `power_state` stayed `D3cold`, config space stayed readable and the endpoint kept working, so this only stops runtime PM from *attempting* a D3cold->D0 transition; it does not change the system-suspend callback. |
+| `power/control=auto` (`wifi-pm`) | the D3cold prints resume (2 in 60 s), matching §3d; no benefit worth shipping. |
+| `d3cold_allowed` | not exposed by this vendor kernel (`/sys/bus/pci/devices/0000:01:00.0/d3cold_allowed` is absent), so userspace cannot forbid D3cold. |
+| unbind/remove `0000:01:00.0` | disconnects WiFi; `remove`/`unbind` is already on the §6d never-touch list. |
+| defer suspend while the endpoint is busy (the kgsl-smmu pattern, §6d) | would hide the error by not suspending, not fix it, and directly defeats #233. |
+
+The same triage could not exercise system suspend: with the charger attached
+`uptime` advances with wall time (the AP never suspends), and the bench has no
+safe way to leave the device unplugged for a 1 h unattended run.  The D3cold
+runtime messages reproduced, but **no `pci_pm_suspend -11` / 1 h acceptance
+cycle was measured on hardware**.
+
+### Precise vendor ask
+
+Please fix this in the RP5 vendor modules (source patch or updated prebuilt
+`cnss2.ko` / `wlan.ko` for the stock 5.15.148 GKI):
+
+1. `cnss_pci_suspend()` in `cnss2`: do not turn an already-suspended / busy
+   host-driver or MHI state into `-EAGAIN` for system suspend.  An idle,
+   connected STA with the panel off must complete `pci_pm_suspend()` instead of
+   aborting it; retry internal transitions inside the driver if needed.
+2. `cnss_pci_resume()` / `cnss_pci_resume_noirq()`: when the platform left the
+   endpoint in D3cold, restore the PCI link and config space before any config
+   access or `pci_set_power_state(PCI_D0)`.  Do not emit the "config space
+   inaccessible" path on a normal resume.
+3. `wlan_hdd_bus_suspend()` in `wlan.ko`: identify which `SUSPEND_FAIL_*`
+   reason returns `-EAGAIN` on an idle screen-off STA (`getSuspendStats`
+   reports the counter; the current log only says `Failed to suspend host
+   driver, err = -11`), and make the MHI `CNSS_MHI_SUSPEND` transition valid
+   when the PCI link is already down.
+4. If the platform cannot resume this endpoint from D3cold, provide a supported
+   knob (module parameter or documented sysfs attribute) to keep it
+   runtime-resumed across system suspend.  The standard `d3cold_allowed`
+   attribute is not present on this kernel.
+
+### Acceptance (when the vendor modules land)
+
+1 h, screen off, on battery, unplugged, with WiFi connected:
+
+```bash
+scripts/device/lock.sh run cnss-255 --ttl 4200 -- bash -lc '
+    set -e
+    out=/tmp/opencode/cnss-255-$(date +%Y%m%d-%H%M%S)
+    mkdir -p "$out"
+    scripts/device/run.sh adb shell dmesg >"$out/dmesg-before.txt"
+    scripts/bench/idle-drain.sh --minutes 60 --interval 5 \
+        --out "$out/drain" --label cnss-255
+    scripts/device/run.sh adb shell dmesg >"$out/dmesg-after.txt"
+    echo "$out"
+'
+```
+
+Pass = no `pci_pm_suspend ... 0000:01:00.0 ... -11`, no
+`cnss_pci 0000:01:00.0: can't change power state from D3cold to D0` in the
+window, and the batterystats `Abort: Callback failed on 0000:01:00.0 ...`
+reason absent from `drain/history.txt`.  The drain summary itself is secondary;
+the callback lines are the acceptance criterion.
 
 ## 7. adb root on userdebug
 
