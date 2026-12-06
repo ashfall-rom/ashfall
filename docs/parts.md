@@ -128,9 +128,11 @@ immediately to the properties from §2 of the contract; there is no Apply button
   is visible (it refreshes `ashfall.ui.fan_live` with a changing token every
   500 ms on resume and writes `0` on pause, so the daemon publishes at its fast
   cadence and a force-stop cannot latch the flag), and each tick appends one
-  sample to a 120-sample (60 s) ring buffer that lives in the app.  Nothing is
-  stored and the daemon keeps no history, so **reopening the page starts a new
-  window** (`StatusPreference.resetHistory()` from `onCreatePreferences`).
+  sample to a 120-sample (60 s) ring buffer that lives in the app; the tick is
+  the only append point (opening the page, a preset tap or a switch change only
+  refreshes the legend/visibility, #132).  Nothing is stored and the daemon
+  keeps no history, so **reopening the page starts a new window**
+  (`StatusPreference.resetHistory()` from `onCreatePreferences`).
   One non-selectable row draws all three series with Canvas primitives
   (`ui/FanGraphView`: no chart library, no vector or RRO dependency):
   temperature on the fixed **20..100 °C left axis** with grid lines and labels
@@ -1073,10 +1075,11 @@ non-selectable row: the legend (`status_legend_{temp,pct,rpm}` with a tinted
 `drawable/fan_legend_swatch`), the Canvas-drawn `ui/FanGraphView` (160 dp, full
 row width, padding from `listPreferredItemPaddingStart/End`, 1.5 dp strokes,
 12 sp axis labels, 12 % grid, no fill or gradient) and the unchanged
-safety fallback line.  `ui/StatusPreference` owns the 120-sample ring buffer: every
-500 ms tick is appended and pushed into the bound view through a
-`WeakReference` + `invalidate()`, so the row is never rebound while it
-updates (no `notifyChanged()` per tick) and a recycled row is skipped.
+safety fallback line.  `ui/StatusPreference` owns the 120-sample ring buffer:
+the 500 ms tick is the only append point (an open, preset tap or switch change
+only refreshes the view, #132) and the sample is pushed into the bound view
+through a `WeakReference` + `invalidate()`, so the row is never rebound while
+it updates (no `notifyChanged()` per tick) and a recycled row is skipped.
 Series colours are resources with a day and a night variant — temperature
 `#C2410C`/`#FFB74D`, output `#1D4ED8`/`#64B5F6`, fan speed
 `#15803D`/`#81C784`, i.e. 5.0–6.7:1 contrast on white and 9.5–12.1:1 on pure
@@ -1085,19 +1088,24 @@ black.  `hw/Fan` gained `MIN_PCT`/`MAX_PCT` and
 defaults 5/100); the page adds the **Fan speed limits** category directly
 below Manual output.
 
-Verified on the `Retroid_Pocket_5` AVD (API 36, 1920×1080 @ 360 dpi,
-SwiftShader) with the preview build (`preview/prepare.sh && gradle
+Verified on the `Retroid_Pocket_5` AVD (Android 13 / API 33,
+`system-images;android-33;default;x86_64`, 1920×1080 @ 360 dpi, `wm density
+360`, SwiftShader) with the preview build (`preview/prepare.sh && gradle
 :app:assembleDebug`), the new `tools/mock/fan-status.sh start` feeder publishing
-a synthetic 60 s cycle every 500 ms (35 → 85 → 35 °C, 20/55/85 % output steps,
-3 000–13 100 rpm), and `adb shell setenforce 0` for the app's own property
-writes (restored to enforcing afterwards; with enforcing the page still reads
-and draws the status, only the writes are blocked):
+a synthetic 60 s cycle every 500 ms (temperature 350→841→850→359 tenths, i.e.
+35→84→85→36 °C; output 20/55/85 %; fan speed 3 000–13 110 rpm; the exact cycle
+is the loop in the script), and `adb shell setenforce 0` for the app's own
+property writes (restored to enforcing afterwards; with enforcing the page
+still reads and draws the status, only the writes are blocked):
 
-* **Graph.** The legend read `58 °C` / `75 %` / `9 800 rpm` in the contract's
-  exact format (checked with a `uiautomator` dump of the row: the thousands
-  separator is a space and the percent sign has one too), and after 70 s every
-  column of the plot area was covered by all three series — the ring wraps
-  without a break or a stale end.
+* **Graph.** With `ashfall.status.fan.temp=580` (tenths), `.pct=75` and
+  `.rpm=9800` set explicitly, the legend read `58 °C` / `75 %` / `9 800 rpm` in
+  the contract's exact format: the temperature is 580 tenths rounded to whole
+  degrees, the thousands separator is a space and the percent sign has one too.
+  With the feeder running, the three series are driven independently over
+  temperature 35–85 °C, output 20/55/85 % and fan speed 3 000–13 110 rpm.
+  After 70 s every column of the plot area was covered by all three series —
+  the ring wraps without a break or a stale end.
 * **Axes.** Left labels 40/60/80 °C, right labels 0/50/100 %, grid lines only at
   the three temperature levels (pixel checks at 1/4, 1/2 and 3/4 of the plot
   height).  The rpm series uses the fixed 16 000 rpm reference and has no
@@ -1121,24 +1129,30 @@ and draws the status, only the writes are blocked):
   focus flag) with descendant focusability blocked.  `KEYCODE_DPAD_DOWN` from
   the Fan switch focuses the first preset row (the graph row in between is
   skipped) and `KEYCODE_DPAD_UP` from that preset row returns to the switch.
-  With the **Smart** preset active - so the Manual output row is disabled - 14
-  `KEYCODE_DPAD_DOWN` presses walked switch → six presets → Edit presets →
-  Curve → **Minimum output** → **Maximum output** → Behaviour → Performance,
-  one row per press, and 14 `KEYCODE_DPAD_UP` presses walked the same path back
-  to the switch: the disabled row is passed in both directions.
-  `KEYCODE_DPAD_RIGHT` on Minimum wrote `min_pct` 5 → 8 and
-  `KEYCODE_DPAD_LEFT` on Maximum wrote `max_pct` 100 → 98.
-* **Limits.** `KEYCODE_DPAD_RIGHT` on **Minimum output** wrote `min_pct` 7 → 10
-  and `KEYCODE_DPAD_LEFT` on **Maximum output** wrote `max_pct` 100 → 98
-  (`adb shell getprop` after each step).  Coupling, both directions: with
-  `min=50, max=60` eleven `LEFT` presses on the maximum ended at `max_pct=49`
-  and the minimum followed to `49`; with the invalid pair `min=40, max=30` the
-  page normalised it to `30/30` on open (the minimum follows the maximum, so
-  normalising never raises a cap the user set) and one `RIGHT` press on the
-  minimum left both at `31`.  The follower is written before the slider that
-  moved, so the daemon never reads `min_pct > max_pct` and never falls back to
-  both defaults mid-drag.  The minimum summary switches to "No minimum speed"
-  at 0, otherwise states the cut-off and appends
+  With the **Smart** preset active - so the Manual output row is disabled - and
+  the Fan switch focused, 12 `KEYCODE_DPAD_DOWN` presses walked switch → Off →
+  Quiet → Balanced → Performance → Manual → Smart → Edit presets → Curve →
+  **Minimum output** → **Maximum output** → **Spin-up kick** → **Fan off while
+  the screen is off**, one row per press; 12 `KEYCODE_DPAD_UP` presses walked
+  the same path back to the switch (a 13th stayed there).  From a fresh page
+  the first `DOWN` only focuses the switch, so the same walk takes 13 presses.
+  The disabled Manual output row is passed in both directions, and the
+  non-selectable version/footer rows below the last toggle are not stops.
+  Keep ~0.3 s between injected `input keyevent` calls; faster bursts coalesce.
+  The slider values are under **Limits** below.
+* **Limits.** Each D-pad step is exactly one unit (`ui/SliderPreference`
+  `changeValue()` applies `±1`).  With the defaults `min_pct=5`,
+  `max_pct=100`, three `KEYCODE_DPAD_RIGHT` presses on **Minimum output** wrote
+  5 → 6 → 7 → 8, and two `KEYCODE_DPAD_LEFT` presses on **Maximum output**
+  wrote 100 → 99 → 98 (`adb shell getprop` after each press).  Coupling, both
+  directions: with `min=50, max=60` eleven `LEFT` presses on the maximum ended
+  at `max_pct=49` and the minimum followed to `49`; with the invalid pair
+  `min=40, max=30` the page normalised it to `30/30` on open (the minimum
+  follows the maximum, so normalising never raises a cap the user set) and one
+  `RIGHT` press on the minimum left both at `31`.  The follower is written
+  before the slider that moved, so the daemon never reads `min_pct > max_pct`
+  and never falls back to both defaults mid-drag.  The minimum summary switches
+  to "No minimum speed" at 0, otherwise states the cut-off and appends
   the Quiet note (`Fan.QUIET_PCT` used as a format argument, so the text cannot
   drift from the constant); the maximum summary says "No maximum speed" at 100.
 * **Logs.** `adb logcat -d | grep -iE "FATAL|AndroidRuntime"` was empty after
