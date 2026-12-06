@@ -276,6 +276,35 @@ test_missing_checkout_warns() {
   check_contains "$(state_contents)" alpha 'the missing checkout stays recorded'
 }
 
+# Case 6: a stale project with no recorded base and no manifest must be left
+# alone, not "reset" to its own stale HEAD and pruned from the state file.
+test_stale_without_baseline_is_skipped() {
+  setup_case
+  local base_a stale
+
+  base_a=$(init_project alpha)
+  make_patch alpha 0001-alpha.patch 'alpha: change' 'alpha change'
+  rewind alpha "$base_a"
+
+  run_ps apply --tree "$TREE" --patches "$PATCHES"
+  if (( RUN_RC != 0 )); then
+    fail "apply succeeded before removing the baseline: $RUN_OUT"
+    return
+  fi
+  stale=$(git -C "$TREE/alpha" rev-parse HEAD)
+  rm -rf "$PATCHES/alpha"
+  rm -f "$TREE/alpha/.git/ashfall-patches-base"
+
+  run_ps apply --tree "$TREE" --patches "$PATCHES"
+  check_eq "$RUN_RC" 0 'apply continues when a stale project has no baseline'
+  check_contains "$RUN_OUT" 'no usable baseline' \
+    'apply warns about the missing baseline'
+  check_eq "$(git -C "$TREE/alpha" rev-parse HEAD)" "$stale" \
+    'stale project is not reset to its own stale HEAD'
+  check_contains "$(state_contents)" alpha \
+    'the no-baseline project stays recorded'
+}
+
 # Case 5b: a present project that cannot be reset hard-fails the run.
 test_failed_reset_is_fatal() {
   setup_case
@@ -317,6 +346,7 @@ main() {
   test_status_reports_stale_project
   test_reset_handles_project_without_patches
   test_missing_checkout_warns
+  test_stale_without_baseline_is_skipped
   test_failed_reset_is_fatal
 
   printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

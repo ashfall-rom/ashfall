@@ -239,8 +239,12 @@ resolve_rev() {
 base_file() { printf '%s\n' "$(gitdir "$1")/ashfall-patches-base"; }
 
 # Baseline commit for a project, or return 1 when none can be resolved.
+# The optional second argument controls the plain-git HEAD fallback: callers
+# resetting a *stale* project must pass 0, because HEAD is the stale commit
+# that has to be removed.  With no manifest and no recorded base such a project
+# is skipped (and stays recorded) instead of silently "resetting" to HEAD.
 try_resolve_base() {
-  local rel=$1 dir rev bf
+  local rel=$1 allow_head=${2:-1} dir rev bf
   dir=$(project_dir "$rel")
 
   if [[ -n $REV ]]; then
@@ -251,7 +255,8 @@ try_resolve_base() {
     bf=$(base_file "$rel")
     if [[ -s $bf ]]; then
       rev=$(head -n1 "$bf")
-    elif git -C "$dir" rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null 2>&1; then
+    elif (( allow_head )) &&
+      git -C "$dir" rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null 2>&1; then
       rev=$(git -C "$dir" rev-parse 'HEAD^{commit}')
     else
       return 1
@@ -385,7 +390,7 @@ do_apply() {
         warn "stale $rel: checkout is gone ($dir); leaving it recorded, not resetting"
         continue
       fi
-      if ! base=$(try_resolve_base "$rel"); then
+      if ! base=$(try_resolve_base "$rel" 0); then
         warn "stale $rel: no patches and no usable baseline; leaving it recorded, not resetting"
         continue
       fi
@@ -467,7 +472,7 @@ do_reset() {
     fi
     if has_patches "$rel"; then
       base=$(resolve_base "$rel")
-    elif ! base=$(try_resolve_base "$rel"); then
+    elif ! base=$(try_resolve_base "$rel" 0); then
       warn "reset $rel: no patches and no usable baseline; leaving it recorded"
       continue
     fi
@@ -498,7 +503,7 @@ do_status() {
         warn "$rel: 0/0 patches, checkout is gone ($dir)"
         continue
       fi
-      if ! base=$(try_resolve_base "$rel"); then
+      if ! base=$(try_resolve_base "$rel" 0); then
         warn "$rel: 0/0 patches, baseline UNKNOWN [STALE]"
         incomplete=1
         continue
