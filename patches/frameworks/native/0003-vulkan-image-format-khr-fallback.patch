@@ -1,0 +1,41 @@
+From cbd82c3e16088b266ef7d7fe6d5d5ac7310ebc84 Mon Sep 17 00:00:00 2001
+From: AshFall ROM <rom@ashfall.local>
+Date: Sun, 6 Dec 2026 12:06:46 +0100
+Subject: [PATCH] vulkan: fall back to KHR image format query for custom ICDs
+
+Change-Id: I7b0906796e35f2453c1d6e5322f40bd24e2ae3eb
+---
+ vulkan/libvulkan/swapchain.cpp | 17 +++++++++++++++--
+ 1 file changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/vulkan/libvulkan/swapchain.cpp b/vulkan/libvulkan/swapchain.cpp
+index 48e2586..de15b7c 100644
+--- a/vulkan/libvulkan/swapchain.cpp
++++ b/vulkan/libvulkan/swapchain.cpp
+@@ -760,8 +760,21 @@ bool SupportsSurfaceFormat(const InstanceDriverTable& driver,
+     properties.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
+     properties.pNext = nullptr;
+ 
+-    VkResult result = driver.GetPhysicalDeviceImageFormatProperties2(
+-        pdev, &formatInfo, &properties);
++    // vkGetPhysicalDeviceImageFormatProperties2 is core 1.1, promoted from
++    // VK_KHR_get_physical_device_properties2. A driver that only exposes the
++    // KHR alias (for example Mesa/Turnip behind the Android Vulkan HAL) leaves
++    // the core entry null, and an instance created with API 1.0 may not expose
++    // either entry even though vkGetPhysicalDeviceSurfaceFormatsKHR works.
++    // Fall back to the KHR alias, and treat "neither exposed" as unsupported
++    // instead of calling a null driver pointer.
++    VkResult result = VK_ERROR_FORMAT_NOT_SUPPORTED;
++    if (driver.GetPhysicalDeviceImageFormatProperties2) {
++        result = driver.GetPhysicalDeviceImageFormatProperties2(
++            pdev, &formatInfo, &properties);
++    } else if (driver.GetPhysicalDeviceImageFormatProperties2KHR) {
++        result = driver.GetPhysicalDeviceImageFormatProperties2KHR(
++            pdev, &formatInfo, &properties);
++    }
+ 
+     return result == VK_SUCCESS;
+ }
+-- 
+2.56.0
+
