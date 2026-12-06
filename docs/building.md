@@ -305,6 +305,14 @@ Rules:
   the current HEAD) in a repo-synced tree; for plain git checkouts (tests) the
   recorded `<project>/.git/ashfall-patches-base`, else `HEAD`. `--rev` pins it
   explicitly.
+- **Removed patches** (issue #66): `<tree>/.ashfall-patched-projects` records
+  the tree-relative paths of projects this pipeline has patched, one per line,
+  sorted and written atomically after each successful `git am`. `apply` and
+  `reset` iterate the union of that file and `patches/*/*.patch`, so deleting a
+  project's last patch resets it to the baseline instead of leaving its commits
+  in the tree (the `system/sepolicy` duplicate-type incident after PR #62).
+  `status` reports such projects as `0/0` with `[STALE: n commit(s) above base]`
+  and exits non-zero when a stale project still has commits above its base.
 - **`apply` resets first** (`git am --abort` if needed, `git reset --hard` to
   the baseline, `git clean -fdq` unless `--no-clean`), so it is idempotent and
   every build starts from the same tree. Untracked files in a patched project
@@ -341,7 +349,12 @@ $ scripts/patches.sh status --tree /path/to/tree
 frameworks/base      2/2 applied  base 1a2b3c4d5e6f  head 9f8e7d6c5b4a
 system/core          1/2 applied  base 001122334455  head 66778899aabb
     missing: vendor.qti: fix gatekeeper HAL for stock kona vendor
+system/sepolicy      0/0 applied  base d61fd80a1b2c  head 85264c3d4e5f  [STALE: 1 commit(s) above base]
 ```
+
+The stale row comes from the state file: that project was patched before but
+its last patch is gone. `status` exits 1 in that case; `apply` resets it and
+prunes the entry.
 
 ## Artifacts
 

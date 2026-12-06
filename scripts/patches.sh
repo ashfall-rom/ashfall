@@ -13,6 +13,12 @@
 # recorded in <project>/.git/ashfall-patches-base and reused for plain git
 # checkouts (tests) where no repo manifest exists.
 #
+# The tree also carries <tree>/.ashfall-patched-projects: the sorted set of
+# projects this pipeline has patched. It is the source of truth for resetting a
+# project whose last patch was removed (issue #66) - discovery alone would keep
+# its stale commits forever. The file is written atomically after each
+# successful `git am` and pruned when a project is reset.
+#
 # When --tree (or the default $REMOTE_SRC) is the shared tree, apply/reset take
 # a blocking flock on $REMOTE_TREE_LOCK; status is read-only and never locks.
 # A caller that already holds the lock (scripts/build.sh) sets
@@ -40,9 +46,12 @@ usage() {
 Usage: scripts/patches.sh {apply|reset|status} [options]
 
   apply    reset every patched project to its baseline, then `git am --3way`
-           the patches in file order (idempotent)
+           the patches in file order (idempotent); projects recorded in
+           <tree>/.ashfall-patched-projects that no longer have patches are
+           reset and pruned too
   reset    restore every patched project to its pristine baseline
-  status   report per project: applied/total patches, baseline, HEAD
+  status   report per project: applied/total patches, baseline, HEAD; stale
+           (0/0) projects are reported and make status exit non-zero
 
 Options:
   --tree DIR        Android tree to operate on (default: $REMOTE_SRC from
@@ -77,13 +86,71 @@ list_projects() {
   for f in "${patches[@]}"; do relpath "$PATCHES_DIR" "$(dirname "$f")"; done | LC_ALL=C sort -u
 }
 
+state_file() { printf '%s\n' "$TREE/.ashfall-patched-projects"; }
+
+# Projects recorded in the state file, one per line, sorted and unique.
+state_entries() {
+  local sf
+  sf=$(state_file)
+  [[ -f $sf ]] || return 0
+  LC_ALL=C sort -u "$sf"
+}
+
+# Atomically replace the state file with the sorted paths read from stdin.
+# mktemp lives in the same directory as the target so mv is an atomic rename.
+persist_state() {
+  local sf tmp
+  sf=$(state_file)
+  tmp=$(mktemp "${sf}.XXXXXX") ||
+    die "cannot create a temporary state file next to $sf"
+  if ! sed '/^[[:space:]]*$/d' | LC_ALL=C sort -u >"$tmp"; then
+    rm -f "$tmp"
+    die "cannot write patched-project state $sf"
+  fi
+  if ! mv -f "$tmp" "$sf"; then
+    rm -f "$tmp"
+    die "cannot replace patched-project state $sf"
+  fi
+}
+
+state_add() {
+  local rel=$1
+  { state_entries; printf '%s\n' "$rel"; } | persist_state
+}
+
+state_prune() {
+  local rel=$1 entry
+  local -a keep=()
+  while IFS= read -r entry; do
+    [[ -z $entry || $entry == "$rel" ]] && continue
+    keep+=("$entry")
+  done < <(state_entries)
+  if (( ${#keep[@]} )); then
+    printf '%s\n' "${keep[@]}" | persist_state
+  else
+    rm -f "$(state_file)"
+  fi
+}
+
+# Sorted union of the patch dirs and every project ever patched in this tree.
+list_all_projects() {
+  { list_projects; state_entries; } | sed '/^[[:space:]]*$/d' | LC_ALL=C sort -u
+}
+
+has_patches() { # <rel>
+  local rel=$1 first
+  [[ -d $PATCHES_DIR/$rel ]] || return 1
+  first=$(find "$PATCHES_DIR/$rel" -maxdepth 1 -type f -name '*.patch' -print -quit)
+  [[ -n $first ]]
+}
+
 # "<n>\t<project path>" per project, sorted.
 list_projects_numbered() {
   local rel n=0
   while IFS= read -r rel; do
     n=$((n + 1))
     printf '%s\t%s\n' "$n" "$rel"
-  done < <(list_projects)
+  done < <(list_all_projects)
 }
 
 # Sorted patch files of a project, one per line.
@@ -171,29 +238,40 @@ resolve_rev() {
 
 base_file() { printf '%s\n' "$(gitdir "$1")/ashfall-patches-base"; }
 
-# Prints a baseline commit for a project.
-resolve_base() {
-  local rel=$1 dir rev bf
+# Baseline commit for a project, or return 1 when none can be resolved.
+# The optional second argument controls the plain-git HEAD fallback: callers
+# resetting a *stale* project must pass 0, because HEAD is the stale commit
+# that has to be removed.  With no manifest and no recorded base such a project
+# is skipped (and stays recorded) instead of silently "resetting" to HEAD.
+try_resolve_base() {
+  local rel=$1 allow_head=${2:-1} dir rev bf
   dir=$(project_dir "$rel")
 
   if [[ -n $REV ]]; then
     rev=$REV
   elif [[ -d $TREE/.repo ]]; then
-    rev=$(manifest_revision "$rel") ||
-      die "project '$rel': cannot read the repo manifest revision (run inside the synced tree, or pass --rev REV)"
+    rev=$(manifest_revision "$rel") || return 1
   else
     bf=$(base_file "$rel")
     if [[ -s $bf ]]; then
       rev=$(head -n1 "$bf")
-    elif git -C "$dir" rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null; then
+    elif (( allow_head )) &&
+      git -C "$dir" rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null 2>&1; then
       rev=$(git -C "$dir" rev-parse 'HEAD^{commit}')
     else
-      die "project '$rel': no baseline (no repo manifest, no recorded base, empty repo); pass --rev REV"
+      return 1
     fi
   fi
 
-  resolve_rev "$dir" "$rev" ||
-    die "project '$rel': baseline '$rev' does not exist in $dir"
+  resolve_rev "$dir" "$rev"
+}
+
+# Prints a baseline commit for a project, or dies when none can be resolved.
+resolve_base() {
+  local rel=$1 base
+  base=$(try_resolve_base "$rel") ||
+    die "project '$rel': no usable baseline (no repo manifest, no recorded base, or the revision is missing); pass --rev REV"
+  printf '%s\n' "$base"
 }
 
 store_base() { printf '%s\n' "$2" > "$(base_file "$1")"; }
@@ -220,8 +298,11 @@ reset_project() { # <rel> <base>
   dir=$(project_dir "$rel")
   abort_am "$rel"
   log "reset $rel -> ${base:0:12}"
-  git -C "$dir" reset --hard --quiet "$base"
-  (( DO_CLEAN )) && git -C "$dir" clean -fdq
+  git -C "$dir" reset --hard --quiet "$base" || return 1
+  if (( DO_CLEAN )); then
+    git -C "$dir" clean -fdq || return 1
+  fi
+  return 0
 }
 
 # The commit subject `git am` will produce for a patch file. Uses `git mailinfo`
@@ -292,15 +373,39 @@ conflict_report() { # <rel> <base> <amlog> <patch>...
 }
 
 do_apply() {
-  local rel base dir amlog n_applied n_expected
+  local rel base dir amlog n_applied n_expected old_head
   local -a files=()
 
   while IFS=$'\t' read -r _ rel; do
-    require_project "$rel"
     dir=$(project_dir "$rel")
     mapfile -t files < <(project_patches "$rel")
-    (( ${#files[@]} )) || continue
 
+    # A project recorded in the state file but no longer carrying any patch
+    # files is stale: reset it to its baseline so the removed patch's commits
+    # do not linger in the tree (issue #66), then prune the entry. This is what
+    # `list_projects()` alone could never do.
+    if (( ${#files[@]} == 0 )); then
+      if [[ ! -d $dir ]] ||
+        ! git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+        warn "stale $rel: checkout is gone ($dir); leaving it recorded, not resetting"
+        continue
+      fi
+      if ! base=$(try_resolve_base "$rel" 0); then
+        warn "stale $rel: no patches and no usable baseline; leaving it recorded, not resetting"
+        continue
+      fi
+      old_head=$(git -C "$dir" rev-parse --short=12 HEAD 2>/dev/null || printf '?')
+      log "stale $rel: no patches, reset $old_head -> ${base:0:12}"
+      if ! reset_project "$rel" "$base"; then
+        die "stale $rel: cannot reset to ${base:0:12} (a silently stale tree is worse)"
+      fi
+      store_base "$rel" "$base"
+      state_prune "$rel"
+      ok "stale $rel: reset to ${base:0:12} (no patches)"
+      continue
+    fi
+
+    require_project "$rel"
     base=$(resolve_base "$rel")
     reset_project "$rel" "$base"
     store_base "$rel" "$base"
@@ -348,6 +453,7 @@ do_apply() {
       (( DO_CLEAN )) && git -C "$dir" clean -fdq
       return 1
     fi
+    state_add "$rel"
     ok "$rel: $n_applied patch(es) applied"
     continue
   done < <(list_projects_numbered)
@@ -356,33 +462,70 @@ do_apply() {
 }
 
 do_reset() {
-  local rel base
+  local rel base dir
   while IFS=$'\t' read -r _ rel; do
-    require_project "$rel"
-    base=$(resolve_base "$rel")
-    reset_project "$rel" "$base"
+    dir=$(project_dir "$rel")
+    if [[ ! -d $dir ]] ||
+      ! git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+      warn "reset $rel: checkout is gone ($dir); leaving it recorded"
+      continue
+    fi
+    if has_patches "$rel"; then
+      base=$(resolve_base "$rel")
+    elif ! base=$(try_resolve_base "$rel" 0); then
+      warn "reset $rel: no patches and no usable baseline; leaving it recorded"
+      continue
+    fi
+    if ! reset_project "$rel" "$base"; then
+      die "reset $rel: cannot reset to ${base:0:12}"
+    fi
     store_base "$rel" "$base"
+    state_prune "$rel"
     ok "$rel: at ${base:0:12}"
   done < <(list_projects_numbered)
 }
 
 do_status() {
-  local rel base dir head subj subjects_out applied_total=0 projects=0 incomplete=0
+  local rel base dir head subj subjects_out applied_total above
+  local projects=0 incomplete=0 stale=0 i
   local -a files=() subjects=()
   while IFS=$'\t' read -r _ rel; do
-    require_project "$rel"
+    projects=$((projects + 1))
     dir=$(project_dir "$rel")
     mapfile -t files < <(project_patches "$rel")
-    (( ${#files[@]} )) || continue
-    projects=$((projects + 1))
 
-    if ! base=$(resolve_base "$rel" 2>/dev/null); then
+    # Recorded in the state file but no patch files left: report the stale
+    # project and how far its HEAD is above the baseline (issue #66).
+    if (( ${#files[@]} == 0 )); then
+      stale=$((stale + 1))
+      if [[ ! -d $dir ]] ||
+        ! git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+        warn "$rel: 0/0 patches, checkout is gone ($dir)"
+        continue
+      fi
+      if ! base=$(try_resolve_base "$rel" 0); then
+        warn "$rel: 0/0 patches, baseline UNKNOWN [STALE]"
+        incomplete=1
+        continue
+      fi
+      head=$(git -C "$dir" rev-parse --short=12 HEAD 2>/dev/null || printf '?')
+      above=$(git -C "$dir" rev-list --count "$base..HEAD" 2>/dev/null || printf '?')
+      printf '%-42s %d/%d applied  base %s  head %s  [STALE: %s commit(s) above base]\n' \
+        "$rel" 0 0 "${base:0:12}" "$head" "$above"
+      if [[ $above == '?' ]] || (( above > 0 )); then
+        incomplete=1
+      fi
+      continue
+    fi
+
+    require_project "$rel"
+    if ! base=$(try_resolve_base "$rel"); then
       warn "$rel: ${#files[@]} patch(es), baseline UNKNOWN"
       incomplete=1
       continue
     fi
     subjects_out=$(applied_subjects "$rel" "$base")
-    head=$(git -C "$dir" rev-parse --short=12 HEAD 2>/dev/null || echo '?')
+    head=$(git -C "$dir" rev-parse --short=12 HEAD 2>/dev/null || printf '?')
     mapfile -t subjects < <(for subj in "${files[@]}"; do patch_subject "$subj"; done)
 
     applied_total=0
@@ -399,7 +542,7 @@ do_status() {
       "$(am_in_progress "$rel" && echo '  [git am in progress]' || true)"
     if (( applied_total != ${#files[@]} )); then
       incomplete=1
-      local i=0
+      i=0
       for subj in "${subjects[@]}"; do
         i=$((i + 1))
         (( i > applied_total )) && printf '    missing: %s\n' "$subj"
@@ -410,11 +553,13 @@ do_status() {
   if (( projects == 0 )); then
     ok "no patches in $PATCHES_DIR (nothing to do)"
   elif (( incomplete )); then
-    warn "some projects are not fully patched (see above)"
+    warn "some projects are not fully patched or still have stale commits (see above)"
+  elif (( stale )); then
+    warn "$stale stale project(s) recorded with no patches (run apply or reset to prune)"
   else
     ok "all patch projects are fully applied"
   fi
-  return 0
+  (( incomplete == 0 ))
 }
 
 # --- main -------------------------------------------------------------------
