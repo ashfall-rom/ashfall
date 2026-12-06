@@ -298,11 +298,13 @@ re-pair it with `usb2-on` or a reboot, so the USB port keeps charging.
 
 ## 6. Open (vendor/kernel, tracked in #255)
 
-The other three #255 sub-defects are fixed on main and are no longer open:
 §2 (`wfdhdcp` SIGSYS/churn) in `a5221a4` plus
-`patches/frameworks/av/0001-mediadrm-skip-disabled-wfdhdcp.patch`; §3
-(`a800000.ssusb`/UFS) in `a5221a4`; §4 (`ro.debuggable=0`) in `1f967f2`.
-Only §1 remains, and §6e scopes it to the vendor modules.
+`patches/frameworks/av/0001-mediadrm-skip-disabled-wfdhdcp.patch` and §4
+(`ro.debuggable=0`) in `1f967f2` are fixed on main and are no longer open. §3
+has a shipped mitigation in `a5221a4` (`a800000.ssusb/mode=none`,
+`1d84000.ufshc/spm_lvl=5`) that removes the host-controller polling, but the
+plugged-in, screen-off suspend acceptance was not re-measured, so §3 still
+needs that re-check. §1 remains, and §6e scopes it to the vendor modules.
 
 * **Naming the timerfd owner (done).**  `debug.ashfall.trace` (§6b) records
   `power:wakeup_source_activate`, which carries the *task* that armed the
