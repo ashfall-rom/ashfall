@@ -226,15 +226,15 @@ For every FDT in the payload:
 
 The DTB change alone would let `msm-adreno-tz` use 1000 MHz whenever it wants.
 The default cap therefore stays **670 MHz** and `ashfall-hwd` resolves the
-request; the actual KGSL cap is applied by the `system_server` bridge through
-the vendor perf HAL (issue #120, §4.4):
+request; the actual KGSL cap is applied by the `AshFallGpuCap` priv-app helper
+through the vendor perf HAL (issue #120, §4.4):
 
 | property | writer → reader | values |
 |---|---|---|
 | `persist.ashfall.perf.gpu_max_mhz` | Parts app → `ashfall-hwd` | 305..1000, default 670; missing/invalid → 670 |
 | `persist.ashfall.perf.gpu_idle_ms` | Parts app → `ashfall-hwd` | KGSL idle timer: `0` = stock 80 ms, else 80..60000; default 0 (§4.3) |
-| `ashfall.perf.gpu_apply_mhz` | `ashfall-hwd` → app | resolved DT step; `-1` releases the perf lock (§4.4) |
-| `ashfall.perf.gpu_applied_mhz` | app → `ashfall-hwd` | perf HAL ack: applied MHz, `-1` while pending/failed |
+| `ashfall.perf.gpu_apply_mhz` | `ashfall-hwd` → `AshFallGpuCap` | resolved DT step; `-1` releases the perf lock (§4.4) |
+| `ashfall.perf.gpu_applied_mhz` | `AshFallGpuCap` → `ashfall-hwd` | perf HAL ack: applied MHz, `-1` while pending/failed |
 | `ashfall.status.perf.gpu_max_mhz` | `ashfall-hwd` → app | acknowledged cap in MHz; `-1` when unavailable/pending |
 | `ashfall.status.perf.gpu_oc` | `ashfall-hwd` → app | `1` = cap > 670, `0` = stock/≤670, `-1` = unavailable/pending |
 
@@ -307,9 +307,10 @@ for its GPU boosts, and the vendor policy grants
 to `ashfall_gpu_sysfs` produced `avc: denied { open } ... tcontext=ashfall_gpu_sysfs`
 for `PERFD-SERVER` in an enforcing build.  `ashfall_hwd` cannot be added to the
 vendor-private `vendor_hal_perf_client` attribute from system_ext, so the cap
-is bridged through a domain that already is: `system_server` (§4.4).  The
-checked-out vendor policy also has `priv_app` as a client but not `system_app`,
-so the Parts app cannot be the bridge.
+is bridged through a domain that already is: `priv_app`, via the small
+`AshFallGpuCap` system_ext privileged app (§4.4).  The checked-out vendor
+policy does not put `system_app` in the client attribute, so the Parts app
+cannot be the bridge.
 
 Do **not** relabel the class symlinks (`/sys/class/kgsl/kgsl-3d0`,
 `.../devfreq`): they stay `vendor_sysfs_kgsl` for vendor consumers such as
@@ -319,10 +320,10 @@ Do **not** relabel the class symlinks (`/sys/class/kgsl/kgsl-3d0`,
 `vendor_hal_perf`/`ashfall_gpu_sysfs` needs a vendor image update, and the GSI
 flow only replaces `/system`/`/system_ext`; it cannot ship here.  Reverting the
 relabel alone leaves `ashfall_hwd` (a system_ext domain) unable to write the
-stock `vendor_sysfs_kgsl` node.  The `system_server` perf-HAL bridge is the
-only option that both keeps PERFD-SERVER working and ships in this repo without
-a vendor image.  (`system_app` is not in `vendor_hal_perf_client`, so it cannot
-be the caller.)
+stock `vendor_sysfs_kgsl` node.  The `priv_app` helper is the only option that
+both keeps PERFD-SERVER working and ships in this repo without a vendor image.
+(`system_app` is not in `vendor_hal_perf_client`, so the Parts app cannot be
+the caller.)
 
 ### 4.2 Daemon paths (issue #115)
 
@@ -379,19 +380,18 @@ $S adb shell 'cat /sys/devices/platform/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/
 
 `ashfall-hwd` is a `system_ext` coredomain, and the KGSL devfreq cap can no
 longer be a system_ext relabel: the vendor perf HAL owns `min_freq`/`max_freq`.
-The cap is therefore applied by the **`system_server`** bridge
-(`patches/frameworks/base/0018-ashfall-gpu-cap-perf-hal.patch`).  The
-checked-out vendor policy has `hal_client_domain(system_server,
-vendor_hal_perf)` and **no** `system_app` client, so the Parts `system_app`
-cannot be the caller:
+The cap is therefore applied by the **`AshFallGpuCap`** helper
+(`aosp/vendor/ashfall/apps/AshFallGpuCap/`), a small `system_ext` privileged
+app.  A privileged app without `sharedUserId=android.uid.system` runs in the
+`priv_app` domain, which the checked-out vendor policy lists as a
+`vendor_hal_perf` client; the Parts `system_app` is not a client:
 
 | property | writer → reader | meaning |
 |---|---|---|
-| `ashfall.perf.gpu_apply_mhz` | `ashfall-hwd` → `system_server` | resolved DT step in MHz; `-1` releases the lock |
-| `ashfall.perf.gpu_applied_mhz` | `system_server` → `ashfall-hwd` | acknowledgement: applied MHz, `-1` while pending/failed |
+| `ashfall.perf.gpu_apply_mhz` | `ashfall-hwd` → `AshFallGpuCap` | resolved DT step in MHz; `-1` releases the lock |
+| `ashfall.perf.gpu_applied_mhz` | `AshFallGpuCap` → `ashfall-hwd` | acknowledgement: applied MHz, `-1` while pending/failed |
 
-`AshFallGpuCapService` (`frameworks/base/services/java/com/android/server/
-ashfall/`) calls `vendor.qti.hardware.perf@2.3`
+`GpuCapBridge` calls `vendor.qti.hardware.perf@2.3`
 `IPerf::perfLockAcquire(0, 0, {0x42810000, mhz}, {tid, pid})` and writes the
 ack.  `0x42810000` is `GPU_MAX_FREQ` from
 `vendor/qcom/opensource/power/performance.h` (opcode group `0xA`, minor
@@ -401,22 +401,22 @@ that raises the GPU floor still cannot exceed the AshFall cap.  The duration
 is `0` (indefinite) and the bridge releases the old handle before acquiring a
 new one on a cap change.
 
-The service starts at the end of `SystemServer.startOtherServices()`, wakes on
-the `ashfall.perf.gpu_apply_mhz` property change, and has a long 15 s fallback
-poll as its only timer.  `system_server` is always alive, so the lock has no
-app-lifecycle failure mode; the only delay is the short boot window before
-that late startOtherServices point, and the OC table itself is stable at
-1000 MHz, so this window is a policy/thermal-margin issue, not a fault path.
-The daemon publishes `ashfall.status.perf.gpu_max_mhz`/`gpu_oc` only when the
-ack matches, so a bridge failure is a visible `-1`, not a fabricated cap.
+The helper is `android:persistent="true"` and direct-boot aware, wakes on the
+`ashfall.perf.gpu_apply_mhz` property change, and has a long 15 s fallback
+poll as its only timer.  It starts at boot and after a restart, so the lock is
+reacquired; the short boot window before the app process starts is a
+policy/thermal-margin issue, not a fault path.  The daemon publishes
+`ashfall.status.perf.gpu_max_mhz`/`gpu_oc` only when the ack matches, so a
+bridge failure is a visible `-1`, not a fabricated cap.
 
-`services.impl` statically links the generated
-`vendor.qti.hardware.perf-V2.3-java` module; the interface is
-`system_ext_specific` and lives in `vendor/qcom/opensource/interfaces/perf`, so
-no vendor image change is needed.  `system_app` is not in
-`vendor_hal_perf_client` and must not be used as the caller.  Verify on an
-enforcing build with `dmesg | grep avc` (no `system_server` or PERFD-SERVER
-denial) and by watching `max_freq` change to the requested step.
+The helper statically links the generated `vendor.qti.hardware.perf-V2.3-java`
+module; the interface is `system_ext_specific` and lives in
+`vendor/qcom/opensource/interfaces/perf`, so no vendor image change is needed.
+It is a normal installable app module, not a `services.impl` dependency: the
+generic `aosp_shared_system_image` rejects the vendor-specific Java module from
+`services.impl`.  Verify on an enforcing build with `dmesg | grep avc` (no
+`priv_app` or PERFD-SERVER denial) and by watching `max_freq` change to the
+requested step.
 
 ## 5. Flashing and recovery
 
@@ -556,7 +556,7 @@ $S adb -s 2f184581 shell 'cat /sys/class/kgsl/kgsl-3d0/devfreq/max_freq'  # 6700
 
 # set the cap (Parts writes the property; adb is only for the test)
 $S adb -s 2f184581 shell setprop persist.ashfall.perf.gpu_max_mhz 1000
-sleep 2   # system_server wakes on the property change and then acks
+sleep 2   # AshFallGpuCap wakes on the property change and then acks
 $S adb -s 2f184581 shell getprop ashfall.perf.gpu_applied_mhz      # 1000
 $S adb -s 2f184581 shell 'cat /sys/class/kgsl/kgsl-3d0/devfreq/max_freq'  # 1000000000
 $S adb -s 2f184581 shell getprop ashfall.status.perf.gpu_oc        # 1
@@ -573,7 +573,7 @@ Expected: `gpuclk` reaches 1000 MHz under load, the GPU rail voltage (PMIC
 /sys/class/regulator/regulator.*/microvolts`) rises with the corner, no
 `kgsl` faults / PLL `clk_set_rate` failures, and **no** `avc: denied` for
 `ashfall_hwd` on `ashfall_gpu_sysfs`, for `PERFD-SERVER` on the devfreq
-nodes, or for `system_server` on the perf HAL.  `logcat` should show
+nodes, or for `priv_app` on the perf HAL.  `logcat` should show
 `AshFallGpuCap: GPU cap 1000 MHz via vendor perf HAL`.  Throttle override +
 1000 request must still show
 `ashfall.status.perf.gpu_max_mhz=1000` and `gpu_oc=1`; the override no longer
@@ -600,7 +600,7 @@ entered).  The bootloader still has the other slot's stock vendor_boot and
 | `avc: denied ... ashfall_hwd ... ashfall_gpu_sysfs` | policy build did not pick up the files; rebuild system.img (orchestrator) and check the merged `system_ext_file_contexts`/`system_ext_sepolicy.cil` |
 | `avc: denied ... vendor_sysfs_kgsl ... lnk_file` for `ashfall-hwd` | the daemon is following a class symlink (stale binary?); it must open the resolved paths (§4.2) |
 | `avc: denied ... ashfall_gpu_sysfs` (file) | the exact-path file_contexts entry lost; `ls -Z` the five relabelled kgsl attributes (both DT prefixes), rebuild system.img |
-| `ashfall.perf.gpu_apply_mhz` is set but `ashfall.perf.gpu_applied_mhz=-1` | the system_server bridge did not reach the perf HAL: check `logcat -s AshFallGpuCap`, that the service is running (`lshal | grep perf`), and that `system_server` was not denied (`avc`). The bridge retries on the next property wake (15 s fallback) |
+| `ashfall.perf.gpu_apply_mhz` is set but `ashfall.perf.gpu_applied_mhz=-1` | the AshFallGpuCap helper did not reach the perf HAL: check `logcat -s AshFallGpuCap`, that the app is running (`ps -A | grep gpucap`), and that `priv_app` was not denied (`avc`). The bridge retries on the next property wake (15 s fallback) |
 | `fastboot: error: Failed to write` / `unknown partition` | bootloader mode required (not fastbootd); re-run `ensure_bootloader` by starting from Android |
 | `Sending 'vendor_boot'` hangs / ABL wedged | the 96 MiB zero-padded image was used; flash the content-only `vendor_boot.img` (12,931,072 B), one detached fastboot batch (issue #54) |
 | `kgsl-3d ... failed to update frequency from PM QoS (-71)` | dmesg-only on the OC boot; scaling and the cap still work (10-min 1 GHz stress passed). Tracked in #116 |

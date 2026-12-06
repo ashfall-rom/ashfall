@@ -43,10 +43,11 @@ merged into the contexts the image build and libselinux use.  The old
   `/devices/virtual/thermal` and `/class/thermal` as `sysfs_thermal`.
 * Property writing is restricted to `system_app` (the AshFall Parts app) for
   `persist.ashfall.*`, to `ashfall_hwd` for `ashfall.status.*` and the
-  `ashfall.perf.gpu_apply_mhz` bridge request, and to `system_server` for the
-  `ashfall.perf.gpu_applied_mhz` acknowledgement (#120).  `system_app` also
-  *reads* `persist.ashfall.*` (`get_prop`), because the PlayTime settings
-  from #137 are read by SystemUI and Settings through a property listener.
+  `ashfall.perf.gpu_apply_mhz` bridge request, and to `priv_app` (the
+  `AshFallGpuCap` helper) for the `ashfall.perf.gpu_applied_mhz`
+  acknowledgement (#120).  `system_app` also *reads* `persist.ashfall.*`
+  (`get_prop`), because the PlayTime settings from #137 are read by SystemUI
+  and Settings through a property listener.
 * `genfs_contexts` lists the plausible resolved paths for the fan/LED class
   devices; verify them on the device (`readlink -f /sys/class/...`) after the
   first flash and trim the list (docs/rp5/hw.md §5).
@@ -75,15 +76,16 @@ merged into the contexts the image build and libselinux use.  The old
   label, so `vendor_hal_perf_default` (PERFD-SERVER) keeps the
   `rw_file_perms` it uses for vendor GPU boosts.  `ashfall_hwd` does not write
   the devfreq cap at all.  It resolves the request against
-  `gpu_available_frequencies`, publishes `ashfall.perf.gpu_apply_mhz`, and a
-  **`system_server`** bridge (`patches/frameworks/base/0018-...`) calls
+  `gpu_available_frequencies`, publishes `ashfall.perf.gpu_apply_mhz`, and the
+  **`AshFallGpuCap`** system_ext privileged app calls
   `vendor.qti.hardware.perf@2.3` `perfLockAcquire` with the GPU
   `GPU_MAX_FREQ` opcode (`0xA`/minor `0x4`, `0x42810000`), then writes
-  `ashfall.perf.gpu_applied_mhz`.  The checked-out vendor policy has
-  `hal_client_domain(system_server, vendor_hal_perf)` and **not**
-  `system_app` (the Parts app is a system_app, so it cannot be the caller);
-  no vendor image update is needed.  The daemon has `set_prop` on
-  `ashfall_perf_prop` for the publish; system_server has get/set on the same
+  `ashfall.perf.gpu_applied_mhz`.  It runs in `priv_app`, which the checked-out
+  vendor policy lists as a `vendor_hal_perf` client (`system_app` is not, so
+  the Parts app cannot be the caller); no vendor image update is needed.  The
+  helper is an app module, not a `services.impl` dependency, so the generic
+  `aosp_shared_system_image` is unaffected.  The daemon has `set_prop` on
+  `ashfall_perf_prop` for the publish; `priv_app` has get/set on the same
   prefix for the bridge.  No vendor type is named from system_ext.  See
   docs/rp5/gpu.md §4.1/§4.4.
 

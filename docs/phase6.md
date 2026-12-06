@@ -104,12 +104,13 @@ New property (already covered by the `persist.ashfall.perf.` ->
   `ashfall.perf.gpu_apply_mhz`.  Do **not** write
   `devfreq/.../min_freq`/`max_freq`: they stay `vendor_sysfs_kgsl` for the
   vendor perf HAL (PERFD-SERVER, issue #120).
-- A `system_server` bridge (`patches/frameworks/base/0018-...`) applies the
-  cap with `vendor.qti.hardware.perf@2.3` `perfLockAcquire` and the GPU
-  `GPU_MAX_FREQ` opcode (`0xA`/minor `0x4`, `0x42810000`), then writes
-  `ashfall.perf.gpu_applied_mhz`.  The checked-out vendor policy has
-  `hal_client_domain(system_server, vendor_hal_perf)` and not `system_app`, so
-  the bridge must run in system_server.  No vendor image update is needed.
+- The `AshFallGpuCap` system_ext privileged app applies the cap with
+  `vendor.qti.hardware.perf@2.3` `perfLockAcquire` and the GPU `GPU_MAX_FREQ`
+  opcode (`0xA`/minor `0x4`, `0x42810000`), then writes
+  `ashfall.perf.gpu_applied_mhz`.  It runs in `priv_app`, which the checked-out
+  vendor policy lists as a `vendor_hal_perf` client (`system_app` is not), and
+  is an app module rather than a `services.impl` dependency, so the generic
+  `aosp_shared_system_image` stays clean.  No vendor image update is needed.
 - Clamp the request to the highest frequency in `gpu_available_frequencies`
   that is <= the request; a missing node or missing OC step is a logged no-op,
   not a crash.  Publish `ashfall.status.perf.gpu_max_mhz` only after the app
@@ -194,7 +195,7 @@ Runtime (after the orchestrator flashes):
 - [ ] Default cap is 670 (`max_freq` / `ashfall.status.perf.gpu_max_mhz`); the
       Parts selector changes it at runtime and the value survives reboot.
 - [ ] Enforcing build: no `avc` for `ashfall_hwd`, `PERFD-SERVER` or
-      `system_server`; the system_server bridge acks the perf-HAL cap
+      `priv_app`; the AshFallGpuCap helper acks the perf-HAL cap
       (`ashfall.perf.gpu_applied_mhz`) and the devfreq nodes stay
       `vendor_sysfs_kgsl` (issue #120).
 - [ ] Under the Parts GPU stress test, `gpuclk` reaches 1000 MHz for the top
@@ -411,8 +412,8 @@ same page shell.
 - Power presets exactly as #124 (Low power GPU 305, Balanced 670, Performance
   850); 940/1000 MHz stay manual-only.
 - #120 (vendor PERFD-SERVER denial on `ashfall_gpu_sysfs`) is fixed by keeping
-  devfreq min/max `vendor_sysfs_kgsl` and bridging the cap through
-  `system_server` to `vendor.qti.hardware.perf@2.3`; #129 (fan `max_pct` kick
+  devfreq min/max `vendor_sysfs_kgsl` and bridging the cap through the
+  `priv_app` AshFallGpuCap helper to `vendor.qti.hardware.perf@2.3`; #129 (fan `max_pct` kick
   window) is fixed in the hwd worker; #132 (fan graph duplicate sample) in the
   Power app worker.
 - External-display pointer: off by default, one switch in the Fusion QS dialog,
