@@ -3,19 +3,28 @@
  *
  * Contract: docs/phase6.md section 3.  The overclock itself lives in the
  * vendor_boot DTB (scripts/gpu/build-vendor-boot.sh); this module only selects
- * the devfreq max_freq cap requested by the AshFall Parts app:
+ * the cap requested by the AshFall Parts app:
  *
  *   persist.ashfall.perf.gpu_max_mhz   305..1000, default 670 (stock)
  *
  * The cap is clamped to the highest step the GPU actually exposes (the stock
  * DTB keeps 670 as the top, so a 1000 MHz request is a logged no-op there).
  *
- * The daemon opens the **resolved device paths below, never the
- * `/sys/class/kgsl/...` symlinks**: following a class symlink needs
- * `lnk_file read` on the vendor-private `vendor_sysfs_kgsl` label, which a
- * system_ext domain cannot be granted (issue #115).  These resolved paths are
- * the ones relabelled `ashfall_gpu_sysfs` in file_contexts/genfs_contexts; the
- * `/sys/devices/soc/...` variants are a fallback for older kona DT layouts.
+ * The daemon does **not** write the devfreq min_freq/max_freq sysfs nodes: the
+ * stock vendor perf HAL (PERFD-SERVER) owns them and reading/writing them from
+ * a relabelled system_ext type breaks vendor GPU boosts in an enforcing build
+ * (issue #120).  Instead the resolved cap is published to a system_server
+ * bridge, which calls the vendor perf HAL's GPU max-frequency opcode
+ * (`GPU_MAX_FREQ`, opcode group 0xA/minor 0x4, 0x42810000).  The bridge hooks
+ * below carry the MHz value and the applied acknowledgement.
+ *
+ * The telemetry/idle_timer paths the daemon still opens are the **resolved
+ * device paths below, never the `/sys/class/kgsl/...` symlinks**: following a
+ * class symlink needs `lnk_file read` on the vendor-private `vendor_sysfs_kgsl`
+ * label, which a system_ext domain cannot be granted (issue #115).  These
+ * resolved paths are the ones relabelled `ashfall_gpu_sysfs` in
+ * file_contexts/genfs_contexts; the `/sys/devices/soc/...` variants are a
+ * fallback for older kona DT layouts.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -24,15 +33,11 @@
 
 #include <stdbool.h>
 
-#define GPU_DEVFREQ_MAX \
-    "/sys/devices/platform/soc/3d00000.qcom,kgsl-3d0/devfreq/3d00000.qcom,kgsl-3d0/max_freq"
-#define GPU_DEVFREQ_MIN \
-    "/sys/devices/platform/soc/3d00000.qcom,kgsl-3d0/devfreq/3d00000.qcom,kgsl-3d0/min_freq"
 #define GPU_AVAILABLE_FREQS \
     "/sys/devices/platform/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpu_available_frequencies"
 /* Read-only live clock (Hz), in the same kgsl device directory.  Phase 6 adds
  * just this attribute to the ashfall_gpu_sysfs relabel for
- * ashfall.status.perf.gpu_mhz (#124); min_freq/max_freq stay as they are. */
+ * ashfall.status.perf.gpu_mhz (#124). */
 #define GPU_CLOCK \
     "/sys/devices/platform/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpuclk"
 /* KGSL idle timer (ms): how long the GPU may stay at its current clock after
@@ -46,10 +51,6 @@
     "/sys/devices/platform/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/bus_split"
 
 /* Older kona DT layouts expose the same nodes without the /platform level. */
-#define GPU_DEVFREQ_MAX_LEGACY \
-    "/sys/devices/soc/3d00000.qcom,kgsl-3d0/devfreq/3d00000.qcom,kgsl-3d0/max_freq"
-#define GPU_DEVFREQ_MIN_LEGACY \
-    "/sys/devices/soc/3d00000.qcom,kgsl-3d0/devfreq/3d00000.qcom,kgsl-3d0/min_freq"
 #define GPU_AVAILABLE_FREQS_LEGACY \
     "/sys/devices/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpu_available_frequencies"
 #define GPU_CLOCK_LEGACY \
@@ -74,31 +75,46 @@
 #define GPU_IDLE_PERFORMANCE_MS 10000
 #define GPU_IDLE_MAX_MS 60000
 
+/* Hand the resolved cap to the system_server -> vendor perf HAL bridge.  `set`
+ * receives the cap in MHz, or -1 to release a previously held lock.  `get`
+ * returns the value the bridge reports as applied, or -1 while unknown. */
+typedef int (*gpu_bridge_set_fn)(void *ctx, int mhz);
+typedef int (*gpu_bridge_get_fn)(void *ctx);
+
 typedef struct {
     /* Frequencies exposed by the running DT, in Hz, descending. */
     int freqs_hz[GPU_MAX_STEPS];
     int count;
     bool available;   /* gpu_available_frequencies readable, >= 1 step */
-    bool applied;     /* the last max_freq write succeeded */
-    int applied_hz;   /* last successfully written cap (for the no-op check) */
-    int applied_mhz;  /* actual cap as read back, -1 = unknown */
+    bool applied;     /* the bridge acknowledged the last cap */
+    int applied_mhz;  /* acknowledged cap, -1 = unknown */
     int request_mhz;  /* last evaluated request (for change logging) */
     int idle_ms; /* last idle_timer written, 0 = none yet */
     int bus_split; /* last bus_split written, -1 = none yet */
     /* Resolved sysfs paths (NULL until the nodes exist; picked once). */
     const char *freqs_path;
-    const char *max_path;
-    const char *min_path;
+    /* Vendor perf HAL bridge (set once by the daemon, optional in tests). */
+    gpu_bridge_set_fn bridge_set;
+    gpu_bridge_get_fn bridge_get;
+    void *bridge_ctx;
+    int bridge_mhz;  /* last value handed to the bridge, -1 = released */
+    bool bridge_sent;
 } gpu_state;
 
 /* Reset all state.  Safe before the sysfs nodes exist (early boot). */
 void gpu_state_init(gpu_state *state);
 
+/* Install the vendor perf HAL bridge used by gpu_apply().  Safe before boot. */
+void gpu_set_bridge(gpu_state *state, gpu_bridge_set_fn set,
+                    gpu_bridge_get_fn get, void *ctx);
+
 /*
- * Apply request_mhz (clamped to GPU_MIN_MHZ..GPU_MAX_MHZ and to the highest
- * available step <= the request).  Reads the frequency table on first use and
- * keeps retrying while the node is missing.  Returns the actual cap in MHz, or
- * -1 when the sysfs interface is unavailable (logged, never fatal).
+ * Resolve request_mhz (clamped to GPU_MIN_MHZ..GPU_MAX_MHZ and to the highest
+ * available step <= the request), publish it through the bridge and report the
+ * cap the bridge acknowledged.  Reads the frequency table on first use and
+ * keeps retrying while the node is missing or the acknowledgement is pending.
+ * Returns the applied cap in MHz, or -1 while unavailable/pending (logged,
+ * never fatal).
  */
 int gpu_apply(gpu_state *state, int request_mhz);
 

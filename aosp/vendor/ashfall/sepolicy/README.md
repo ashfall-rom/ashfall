@@ -25,11 +25,11 @@ merged into the contexts the image build and libselinux use.  The old
 
 | file | contents |
 |---|---|
-| `ashfall_hwd.te` | `ashfall_hwd` domain, sysfs types for fan/LED attributes, thermal read + trip write for the performance override, GPU devfreq cap type, CPU cpufreq type, zram/swap |
+| `ashfall_hwd.te` | `ashfall_hwd` domain, sysfs types for fan/LED attributes, thermal read + trip write for the performance override, GPU kgsl telemetry/idle-timer type, CPU cpufreq type, zram/swap |
 | `ashfall_rp5_input.te` | `ashfall_rp5_input` domain, `/data/misc/ashfall`, control socket |
 | `ashfall_props.te` | `ashfall_prop` (`persist.ashfall.`), `ashfall_status_prop` (`ashfall.status.`), `ashfall_ui_prop` (`ashfall.ui.`) and `ashfall_perf_prop` (`ashfall.perf.`, `persist.ashfall.perf.`); `system_app` writes the settings and reads them (`persist.ashfall.batt.*`, #137) |
 | `file_contexts` | binaries, `/dev/socket/ashfall_input`, `/data/misc/ashfall`, `/dev/block/zram0`, `/data/ashfall`, the cpufreq attributes |
-| `genfs_contexts` | sysfs types for `gpio5_pwm2`, the `sn3112` LED classes, the relabelled kgsl attributes (devfreq cap + live `gpuclk`/`gpu_busy_percentage`), the cpufreq trees and the zram block device |
+| `genfs_contexts` | sysfs types for `gpio5_pwm2`, the `sn3112` LED classes, the relabelled kgsl telemetry/idle-timer/bus-split attributes and the cpufreq trees |
 | `property_contexts` | the four property prefixes (the `persist.ashfall.perf.` entry is more specific than `persist.ashfall.`) |
 
 ## Notes
@@ -42,38 +42,50 @@ merged into the contexts the image build and libselinux use.  The old
 * Thermal zones need no new label: the stock vendor policy labels
   `/devices/virtual/thermal` and `/class/thermal` as `sysfs_thermal`.
 * Property writing is restricted to `system_app` (the AshFall Parts app) for
-  `persist.ashfall.*` and to `ashfall_hwd` for `ashfall.status.*`.  `system_app`
-  also *reads* `persist.ashfall.*` (`get_prop`), because the PlayTime settings
+  `persist.ashfall.*`, to `ashfall_hwd` for `ashfall.status.*` and the
+  `ashfall.perf.gpu_apply_mhz` bridge request, and to `system_server` for the
+  `ashfall.perf.gpu_applied_mhz` acknowledgement (#120).  `system_app` also
+  *reads* `persist.ashfall.*` (`get_prop`), because the PlayTime settings
   from #137 are read by SystemUI and Settings through a property listener.
 * `genfs_contexts` lists the plausible resolved paths for the fan/LED class
   devices; verify them on the device (`readlink -f /sys/class/...`) after the
   first flash and trim the list (docs/rp5/hw.md §5).
-* **GPU cap (phase 6).**  `/sys/class/kgsl/**` is labelled `vendor_sysfs_kgsl`
-  by the stock vendor policy.  A system_ext policy cannot reference vendor
-  types, and the node's label is stored by userspace `restorecon` from
-  `vendor_file_contexts` (which is loaded *after* `system_ext_file_contexts`),
-  so a plain allow/genfscon is not enough.  `file_contexts` relabels exactly
-  `gpu_available_frequencies`, `gpuclk`, `gpu_busy_percentage`, `idle_timer`,
-  `devfreq/.../max_freq` and `devfreq/.../min_freq` with `ashfall_gpu_sysfs`,
-  using **exact pathnames** (every dot escaped).  `gpuclk` (#124) and
-  `gpu_busy_percentage` (#156) are read-only telemetry for the Parts app;
-  `idle_timer` is written by the Performance preset (#130).
-  libselinux `sort_specs()` moves exact pathnames behind
-  all regex specifications, so they win over the vendor regexes regardless of
-  load order; `genfs_contexts` carries the same six paths as a fallback.
-  Directory traversal needs no new rule: the stock vendor policy grants
-  `search` on `vendor_sysfs_kgsl:dir` to all domains.  The daemon must open
-  these **resolved** paths directly: following the `/sys/class/kgsl` symlinks
-  needs `lnk_file read` on `vendor_sysfs_kgsl`, which system_ext cannot grant
+* **GPU telemetry and idle timer (phase 6).**  `/sys/class/kgsl/**` is labelled
+  `vendor_sysfs_kgsl` by the stock vendor policy.  A system_ext policy cannot
+  reference vendor types, and the node's label is stored by userspace
+  `restorecon` from `vendor_file_contexts` (which is loaded *after*
+  `system_ext_file_contexts`), so a plain allow/genfscon is not enough.
+  `file_contexts` relabels exactly
+  `gpu_available_frequencies`, `gpuclk`, `gpu_busy_percentage`, `idle_timer`
+  and `bus_split` with `ashfall_gpu_sysfs`, using **exact pathnames** (every
+  dot escaped).  `gpuclk` (#124) and `gpu_busy_percentage` (#156) are read-only
+  telemetry for the Parts app; `idle_timer` is written by the Performance
+  preset (#130) and `bus_split` by the bus-boost switch (#277).
+  libselinux `sort_specs()` moves exact pathnames behind all regex
+  specifications, so they win over the vendor regexes regardless of load order;
+  `genfs_contexts` carries the same five paths as a fallback.  Directory
+  traversal needs no new rule: the stock vendor policy grants `search` on
+  `vendor_sysfs_kgsl:dir` to all domains.  The daemon must open these
+  **resolved** paths directly: following the `/sys/class/kgsl` symlinks needs
+  `lnk_file read` on `vendor_sysfs_kgsl`, which system_ext cannot grant
   (issue #115).  Verify on the device after the system build with `ls -Z` on
-  the six files (docs/rp5/gpu.md §4.2/§7).
-* **Vendor perf HAL exception (#116).**  The stock `min_freq`/`max_freq` label
-  is `vendor_sysfs_kgsl`, and `vendor_hal_perf_default` (PERFD-SERVER) has
-  `rw_file_perms` there.  The relabel therefore denies the vendor perf HAL in
-  an enforcing build (`PERFD-SERVER` open `ashfall_gpu_sysfs`; permissive today).
-  Do not merge an enforcing build with this unresolved.  See
-  docs/rp5/gpu.md §4.1 for the vendor-safe options (vendor policy allow, or a
-  `system_app`/`system_server` bridge to `vendor.qti.hardware.perf@2.3`).
+  the five files (docs/rp5/gpu.md §4.2/§7).
+* **GPU cap and the vendor perf HAL (#120).**  `devfreq/.../min_freq` and
+  `max_freq` are **not** relabelled: they keep the stock `vendor_sysfs_kgsl`
+  label, so `vendor_hal_perf_default` (PERFD-SERVER) keeps the
+  `rw_file_perms` it uses for vendor GPU boosts.  `ashfall_hwd` does not write
+  the devfreq cap at all.  It resolves the request against
+  `gpu_available_frequencies`, publishes `ashfall.perf.gpu_apply_mhz`, and a
+  **`system_server`** bridge (`patches/frameworks/base/0018-...`) calls
+  `vendor.qti.hardware.perf@2.3` `perfLockAcquire` with the GPU
+  `GPU_MAX_FREQ` opcode (`0xA`/minor `0x4`, `0x42810000`), then writes
+  `ashfall.perf.gpu_applied_mhz`.  The checked-out vendor policy has
+  `hal_client_domain(system_server, vendor_hal_perf)` and **not**
+  `system_app` (the Parts app is a system_app, so it cannot be the caller);
+  no vendor image update is needed.  The daemon has `set_prop` on
+  `ashfall_perf_prop` for the publish; system_server has get/set on the same
+  prefix for the bridge.  No vendor type is named from system_ext.  See
+  docs/rp5/gpu.md §4.1/§4.4.
 
 * **Phase 6 wave 2 (#124, #137, #141).**
   * **CPU cpufreq.**  `/sys/devices/system/cpu` is `sysfs_devices_system_cpu`
@@ -88,11 +100,11 @@ merged into the contexts the image build and libselinux use.  The old
     caps (docs/rp5/hw.md §12).
   * **Live GPU clock and load.**  `gpuclk` (#124) and `gpu_busy_percentage`
     (#156) are the read-only additions to `ashfall_gpu_sysfs`, next to
-    `gpu_available_frequencies` and the devfreq cap (exact-path
+    `gpu_available_frequencies`, `idle_timer` and `bus_split` (exact-path
     `file_contexts` + `genfs_contexts`, escaped dots); `gpuclk` feeds
     `ashfall.status.perf.gpu_mhz` and the busy percentage is the live GPU load
-    on the Parts page.  `min_freq`/`max_freq` keep their use and the #120
-    vendor-perf-HAL question is unchanged.
+    on the Parts page.  The devfreq cap itself moved to the perf HAL bridge
+    (#120), so `min_freq`/`max_freq` stay vendor-labelled.
   * **Battery telemetry.**  Not in this policy: `domain.te` neverallows
     coredomain access to `sysfs_batteryinfo` and the RP5 nodes are vendor
     (`vendor_sysfs_battery_supply`), so battery data is read through

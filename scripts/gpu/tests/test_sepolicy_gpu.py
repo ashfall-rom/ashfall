@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""Static checks for the GPU SELinux relabel (phase 6).
+"""Static checks for the GPU SELinux relabel and cap bridge (phase 6).
 
 The stock vendor policy labels /sys/class/kgsl/** vendor_sysfs_kgsl with
 regexes, and system_ext_file_contexts is loaded before vendor_file_contexts.
-The GPU attributes are therefore relabelled with *exact pathname* specs (no
-unescaped meta characters), which libselinux's sort_specs() moves behind all
-regex specifications.  This test keeps that property from regressing.
+The GPU telemetry/idle_timer attributes are therefore relabelled with *exact
+pathname* specs (no unescaped meta characters), which libselinux's sort_specs()
+moves behind all regex specifications.
+
+The devfreq min_freq/max_freq nodes deliberately keep the vendor label: the
+vendor perf HAL PERFD-SERVER reads/writes them for its own GPU boosts.  The
+AshFall cap goes through a system_server bridge and the
+vendor.qti.hardware.perf@2.3 GPU_MAX_FREQ opcode instead (issue #120).
+system_server is in vendor_hal_perf_client in the checked-out vendor policy;
+system_app is not.
 
 SPDX-License-Identifier: Apache-2.0
 """
@@ -20,21 +27,24 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 SEPOLICY = REPO / "aosp/vendor/ashfall/sepolicy"
+APPS = REPO / "aosp/vendor/ashfall/apps/AshFallParts"
+HW = REPO / "aosp/vendor/ashfall/rp5/hw"
+FRAMEWORK_PATCHES = REPO / "patches/frameworks/base"
+VENDOR_CLIENTS = HERE / "vendor_hal_perf_client.te"
 
 META_CHARS = ".^$?*+|[({"
 
-# kgsl attributes that ashfall-hwd publishes or caps for the Parts app
-# (read-only telemetry plus the devfreq cap/floor), so they carry
-# ashfall_gpu_sysfs and not the vendor label.  Every other kgsl attribute
-# (gpu_model, max_gpuclk, gpubusy, ...) and the /sys/class/kgsl symlinks must
-# keep vendor_sysfs_kgsl: stock vendor domains such as PERFD-SERVER still read
-# them through the vendor policy.
+# kgsl attributes that ashfall-hwd publishes or configures for the Parts app,
+# so they carry ashfall_gpu_sysfs and not the vendor label.  Every other kgsl
+# attribute (gpu_model, max_gpuclk, gpubusy, ...), the devfreq min_freq/max_freq
+# nodes and the /sys/class/kgsl symlinks must keep vendor_sysfs_kgsl: stock
+# vendor domains such as PERFD-SERVER still use them through vendor policy.
 KGSL_ATTRIBUTES = (
     "gpu_available_frequencies",  # DT step table (read)
-    "max_freq",                   # devfreq cap (read/write)
-    "min_freq",                   # devfreq floor (write)
     "gpuclk",                     # live clock, #124 (read)
     "gpu_busy_percentage",        # live load, #156 (read)
+    "idle_timer",                 # keep GPU clocks, #130 (write)
+    "bus_split",                  # bus boost, #277 (write)
 )
 
 # Paths (minus the /sys mount prefix) that must be relabelled.
@@ -42,16 +52,22 @@ PLATFORM_PATHS = (
     "/devices/platform/soc/3d00000\\.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpu_available_frequencies",
     "/devices/platform/soc/3d00000\\.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpuclk",
     "/devices/platform/soc/3d00000\\.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpu_busy_percentage",
-    "/devices/platform/soc/3d00000\\.qcom,kgsl-3d0/devfreq/3d00000\\.qcom,kgsl-3d0/max_freq",
-    "/devices/platform/soc/3d00000\\.qcom,kgsl-3d0/devfreq/3d00000\\.qcom,kgsl-3d0/min_freq",
+    "/devices/platform/soc/3d00000\\.qcom,kgsl-3d0/kgsl/kgsl-3d0/idle_timer",
+    "/devices/platform/soc/3d00000\\.qcom,kgsl-3d0/kgsl/kgsl-3d0/bus_split",
 )
 LEGACY_PATHS = (
     "/devices/soc/3d00000\\.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpu_available_frequencies",
     "/devices/soc/3d00000\\.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpuclk",
     "/devices/soc/3d00000\\.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpu_busy_percentage",
-    "/devices/soc/3d00000\\.qcom,kgsl-3d0/devfreq/3d00000\\.qcom,kgsl-3d0/max_freq",
-    "/devices/soc/3d00000\\.qcom,kgsl-3d0/devfreq/3d00000\\.qcom,kgsl-3d0/min_freq",
+    "/devices/soc/3d00000\\.qcom,kgsl-3d0/kgsl/kgsl-3d0/idle_timer",
+    "/devices/soc/3d00000\\.qcom,kgsl-3d0/kgsl/kgsl-3d0/bus_split",
 )
+
+# The nodes the vendor perf HAL owns; they must never be relabelled here.
+DEVFREQ_ATTRIBUTES = ("min_freq", "max_freq")
+
+# GPU_MAX_FREQ in vendor/qcom/opensource/power/performance.h.
+GPU_MAX_FREQ_OPCODE = "0x42810000"
 
 
 def has_meta(spec: str) -> bool:
@@ -109,6 +125,20 @@ class GpuSepolicyTest(unittest.TestCase):
             self.assertEqual(entries[spec], "u:object_r:ashfall_gpu_sysfs:s0")
             self.assertFalse(has_meta(spec), f"{spec} is not an exact pathname")
 
+    def test_devfreq_cap_stays_vendor(self):
+        # Issue #120: PERFD-SERVER reads/writes devfreq min_freq/max_freq via
+        # vendor_sysfs_kgsl; a relabel breaks vendor GPU boosts when enforcing.
+        entries = context_entries()
+        for spec in entries:
+            for attr in DEVFREQ_ATTRIBUTES:
+                self.assertFalse(
+                    spec.endswith("/devfreq/3d00000\\.qcom,kgsl-3d0/" + attr),
+                    f"devfreq {attr} must stay vendor_sysfs_kgsl: {spec}",
+                )
+        genfs = (SEPOLICY / "genfs_contexts").read_text()
+        for attr in DEVFREQ_ATTRIBUTES:
+            self.assertNotIn("/devfreq/3d00000.qcom,kgsl-3d0/" + attr, genfs)
+
     def test_genfscon_fallback(self):
         genfs = (SEPOLICY / "genfs_contexts").read_text()
         for spec in PLATFORM_PATHS:
@@ -120,11 +150,13 @@ class GpuSepolicyTest(unittest.TestCase):
         # Regression guard for issue #115: the daemon must open the resolved
         # device paths (never /sys/class/...), and every path it opens must be
         # covered by both the file_contexts relabel and the genfscon fallback.
-        header = (REPO / "aosp/vendor/ashfall/rp5/hw/gpu.h").read_text()
+        header = (HW / "gpu.h").read_text()
         paths = re.findall(r'"(/sys/devices/[^"]+)"', header)
         self.assertGreaterEqual(len(paths), 3)
         for path in paths:
             self.assertNotIn("/sys/class/", path)
+            self.assertNotIn("/devfreq/", path,
+                             f"the daemon must not open the vendor devfreq cap: {path}")
         entries = {spec.replace("\\", ""): context
                    for spec, context in context_entries().items()}
         genfs = (SEPOLICY / "genfs_contexts").read_text()
@@ -138,6 +170,53 @@ class GpuSepolicyTest(unittest.TestCase):
         te = (SEPOLICY / "ashfall_hwd.te").read_text()
         self.assertIn("type ashfall_gpu_sysfs, fs_type, sysfs_type;", te)
         self.assertIn("allow ashfall_hwd ashfall_gpu_sysfs:file rw_file_perms;", te)
+
+    def test_perf_hal_bridge_in_vendor_client_domain(self):
+        # Issue #120: the cap is applied by system_server, not by ashfall-hwd
+        # writing the relabelled devfreq node and not by system_app (which the
+        # checked-out vendor policy does not put in vendor_hal_perf_client).
+        patches = list(FRAMEWORK_PATCHES.glob("*gpu-cap-perf-hal*.patch"))
+        self.assertEqual(len(patches), 1)
+        patch = patches[0].read_text()
+        self.assertIn(
+            "services/java/com/android/server/ashfall/AshFallGpuCapService.java",
+            patch)
+        self.assertIn("SystemServer.java", patch)
+        self.assertIn("AshFallGpuCapService.start()", patch)
+        self.assertIn("vendor.qti.hardware.perf-V2.3-java", patch)
+        self.assertIn("vendor.qti.hardware.perf.V2_3.IPerf", patch)
+        self.assertIn(GPU_MAX_FREQ_OPCODE, patch)
+        self.assertIn("perfLockAcquire", patch)
+        self.assertIn('"ashfall.perf.gpu_apply_mhz"', patch)
+        self.assertIn('"ashfall.perf.gpu_applied_mhz"', patch)
+        # Event-driven, with a long fallback: no 1 s idle timer.
+        self.assertIn("addChangeCallback", patch)
+        self.assertIn("FALLBACK_MS", patch)
+
+        # The bridge runs in system_server, so the vendor policy must actually
+        # list that domain as a vendor_hal_perf client.  Keep system_app out:
+        # it is not a member and the app must not be the caller.
+        clients = set(re.findall(
+            r"hal_client_domain\(\s*([A-Za-z0-9_]+)\s*,\s*vendor_hal_perf\s*\)",
+            VENDOR_CLIENTS.read_text()))
+        self.assertIn("system_server", clients)
+        self.assertNotIn("system_app", clients)
+
+        # Regression guard: the Parts app is not the bridge.
+        app_bp = (APPS / "Android.bp").read_text()
+        self.assertNotIn("vendor.qti.hardware.perf", app_bp)
+        self.assertFalse((APPS / "src-hal").exists())
+
+        hwd = (HW / "ashfall_hwd.c").read_text()
+        self.assertIn('"ashfall.perf.gpu_apply_mhz"', hwd)
+        self.assertIn('"ashfall.perf.gpu_applied_mhz"', hwd)
+        self.assertNotIn("GPU_DEVFREQ_MAX", hwd)
+        self.assertNotIn("GPU_DEVFREQ_MIN", hwd)
+
+        props = (SEPOLICY / "ashfall_props.te").read_text()
+        self.assertIn("set_prop(ashfall_hwd, ashfall_perf_prop)", props)
+        self.assertIn("get_prop(system_server, ashfall_perf_prop)", props)
+        self.assertIn("set_prop(system_server, ashfall_perf_prop)", props)
 
 
 if __name__ == "__main__":

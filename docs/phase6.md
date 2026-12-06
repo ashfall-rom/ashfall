@@ -99,28 +99,33 @@ New property (already covered by the `persist.ashfall.perf.` ->
 
 `ashfall-hwd` (new `gpu.c`/`gpu.h`, wired into the existing main loop):
 
-- Resolve `/sys/class/kgsl/kgsl-3d0/devfreq/max_freq` (and `min_freq` only if
-  needed) and write the cap in Hz at boot and whenever the property changes.
+- Resolve the cap against `gpu_available_frequencies` at boot and whenever
+  `persist.ashfall.perf.gpu_max_mhz` changes, and publish the resolved MHz in
+  `ashfall.perf.gpu_apply_mhz`.  Do **not** write
+  `devfreq/.../min_freq`/`max_freq`: they stay `vendor_sysfs_kgsl` for the
+  vendor perf HAL (PERFD-SERVER, issue #120).
+- A `system_server` bridge (`patches/frameworks/base/0018-...`) applies the
+  cap with `vendor.qti.hardware.perf@2.3` `perfLockAcquire` and the GPU
+  `GPU_MAX_FREQ` opcode (`0xA`/minor `0x4`, `0x42810000`), then writes
+  `ashfall.perf.gpu_applied_mhz`.  The checked-out vendor policy has
+  `hal_client_domain(system_server, vendor_hal_perf)` and not `system_app`, so
+  the bridge must run in system_server.  No vendor image update is needed.
 - Clamp the request to the highest frequency in `gpu_available_frequencies`
   that is <= the request; a missing node or missing OC step is a logged no-op,
-  not a crash.
-- Publish `ashfall.status.perf.gpu_max_mhz` (actual cap) and
-  `ashfall.status.perf.gpu_oc` (`0` = stock 670 or lower, `1` = OC above 670,
-  `-1` = sysfs unavailable).
-- **Safety interaction:** while the phase-5 throttle override is active
+  not a crash.  Publish `ashfall.status.perf.gpu_max_mhz` only after the app
+  acknowledges the apply, and `ashfall.status.perf.gpu_oc` (`0` = stock 670 or
+  lower, `1` = OC above 670, `-1` = unavailable/pending).
+- **Safety interaction:** the phase-5 throttle override
   (`ashfall.perf.throttle_override`, or
-  `persist.ashfall.perf.throttle_override_permanent` at boot), clamp the GPU cap
-  to 670 MHz and publish `ashfall.status.perf.gpu_oc=0`; log one line. This
-  prevents 1 GHz with the GPU clock trips raised to 110 C. The UI must show the
-  clamp.
+  `persist.ashfall.perf.throttle_override_permanent` at boot) raises only the
+  thermal clock trips; it no longer clamps the GPU cap or `idle_timer` (#277).
 - The KGSL `idle_timer` follows the applied power preset (#130): `0` keeps the
   stock 80 ms and the Performance preset's "Keep GPU clocks between bursts"
   writes `10000`, so a short GPU burst does not pay the 305 MHz ramp again.
-  The throttle override always forces the stock 80 ms.
-- The SELinux change is minimal: the node is labelled
-  `vendor_sysfs_kgsl` on the device; add the `ashfall-hwd` allow (or a dedicated
-  `sysfs_type` only if the vendor label cannot be used) and verify with a full
-  build. The daemon is a coredomain; do not grant generic sysfs access.
+- The SELinux change relabels only the telemetry/`idle_timer`/`bus_split`
+  attributes the daemon uses (`ashfall_gpu_sysfs`, exact paths); the devfreq
+  min/max nodes keep the vendor label.  The daemon is a coredomain; do not
+  grant generic sysfs access.
 
 App (AshFall Parts, existing Performance section on the Fan page):
 
@@ -188,12 +193,17 @@ Runtime (after the orchestrator flashes):
       `gpu_model` unchanged; no GPU faults/PLL errors.
 - [ ] Default cap is 670 (`max_freq` / `ashfall.status.perf.gpu_max_mhz`); the
       Parts selector changes it at runtime and the value survives reboot.
+- [ ] Enforcing build: no `avc` for `ashfall_hwd`, `PERFD-SERVER` or
+      `system_server`; the system_server bridge acks the perf-HAL cap
+      (`ashfall.perf.gpu_applied_mhz`) and the devfreq nodes stay
+      `vendor_sysfs_kgsl` (issue #120).
 - [ ] Under the Parts GPU stress test, `gpuclk` reaches 1000 MHz for the top
       step; the GPU rail voltage rises; temperature stays below the stock
       protective trips and the device does not reset.
 - [ ] 1000 MHz: 15-30 min stress; if unstable, 940 MHz is the top OC step and
       the docs/UI say so. No GPU faults/hangs, Wi-Fi/BT/LED/fan unaffected.
-- [ ] Throttle override + OC: hwd clamps to 670 and the UI shows it.
+- [ ] Throttle override + OC: the override still does not clamp the GPU cap or
+      `idle_timer` (#277), and the UI shows the requested OC cap.
 - [ ] Recovery: flash the OC vendor_boot, boot, restore the stock vendor_boot
       (`--stock`), boot; repeat once.
 
@@ -400,9 +410,11 @@ same page shell.
   cap is enforced in the daemon as well as the UI.
 - Power presets exactly as #124 (Low power GPU 305, Balanced 670, Performance
   850); 940/1000 MHz stay manual-only.
-- #120 (vendor PERFD-SERVER denial on `ashfall_gpu_sysfs`) and #129 (fan
-  `max_pct` kick window) are fixed in the hwd worker; #132 (fan graph duplicate
-  sample) in the Power app worker.
+- #120 (vendor PERFD-SERVER denial on `ashfall_gpu_sysfs`) is fixed by keeping
+  devfreq min/max `vendor_sysfs_kgsl` and bridging the cap through
+  `system_server` to `vendor.qti.hardware.perf@2.3`; #129 (fan `max_pct` kick
+  window) is fixed in the hwd worker; #132 (fan graph duplicate sample) in the
+  Power app worker.
 - External-display pointer: off by default, one switch in the Fusion QS dialog,
   only enabled while a real presentation display is connected and awake, with a
   foreground display guard so unplugging it turns the pointer off. Internal

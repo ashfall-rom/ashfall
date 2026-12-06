@@ -1,0 +1,16 @@
+# Excerpt from the checked-out RP5 vendor policy, used as the test fixture for
+# the AshFall GPU cap caller (#120).  The bridge must run in one of these
+# domains because only vendor_hal_perf_client gets
+#   allow ... vendor_hal_perf_server (binder (call transfer))
+#   allow ... vendor_hal_perf_hwservice (hwservice_manager (find))
+# from the stock vendor policy.
+#
+# Source (LineageOS / device/qcom/sepolicy_vndr, legacy-um):
+#   generic/vendor/common/priv_app.te:
+#       hal_client_domain(priv_app, vendor_hal_perf)
+#   qva/vendor/common/system_server.te:
+#       hal_client_domain(system_server, vendor_hal_perf)
+#
+# system_app is NOT a member; the Parts app must not be the bridge.
+hal_client_domain(priv_app, vendor_hal_perf)
+hal_client_domain(system_server, vendor_hal_perf)
