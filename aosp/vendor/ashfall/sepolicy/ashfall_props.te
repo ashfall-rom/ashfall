@@ -61,11 +61,11 @@ get_prop(system_app, ashfall_status_prop)
 get_prop(system_app, ashfall_perf_prop)
 
 # #120: the GPU cap bridge.  ashfall_hwd publishes the resolved cap as
-# ashfall.perf.gpu_apply_mhz, the system_server (the only AshFall-capable
-# domain in the checked-out vendor's vendor_hal_perf_client) calls the vendor
-# perf HAL and writes ashfall.perf.gpu_applied_mhz back; the daemon reads that
-# ack.  system_app is NOT in vendor_hal_perf_client, so it cannot be the
-# caller.
+# ashfall.perf.gpu_apply_mhz; the AshFallGpuCap helper (a system_ext priv-app,
+# so it runs in priv_app - a vendor_hal_perf client in the checked-out vendor
+# policy) calls the vendor perf HAL and writes ashfall.perf.gpu_applied_mhz
+# back; the daemon reads that ack.  system_app is NOT in
+# vendor_hal_perf_client, so the Parts app cannot be the caller.
 set_prop(ashfall_hwd, ashfall_perf_prop)
-get_prop(system_server, ashfall_perf_prop)
-set_prop(system_server, ashfall_perf_prop)
+get_prop(priv_app, ashfall_perf_prop)
+set_prop(priv_app, ashfall_perf_prop)

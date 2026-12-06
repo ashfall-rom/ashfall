@@ -1,0 +1,35 @@
+//
+// Copyright (C) 2026 The AshFall Project
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+// Small privileged helper that applies the AshFall GPU cap through the stock
+// vendor perf HAL (#120).  It lives in system_ext/priv-app, so its SELinux
+// domain is priv_app, which the stock vendor policy already lists as a
+// vendor_hal_perf client.  The main Parts app is system_app, which is not a
+// client, and services.impl is part of the generic system image and cannot
+// statically link the vendor HIDL Java module.
+android_app {
+    name: "AshFallGpuCap",
+    srcs: ["src/**/*.java"],
+    manifest: "AndroidManifest.xml",
+    platform_apis: true,
+    privileged: true,
+    certificate: "platform",
+    system_ext_specific: true,
+    static_libs: ["vendor.qti.hardware.perf-V2.3-java"],
+    optimize: {
+        enabled: false,
+    },
+}

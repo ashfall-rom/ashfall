@@ -9,9 +9,9 @@ moves behind all regex specifications.
 
 The devfreq min_freq/max_freq nodes deliberately keep the vendor label: the
 vendor perf HAL PERFD-SERVER reads/writes them for its own GPU boosts.  The
-AshFall cap goes through a system_server bridge and the
+AshFall cap goes through a small system_ext priv-app helper and the
 vendor.qti.hardware.perf@2.3 GPU_MAX_FREQ opcode instead (issue #120).
-system_server is in vendor_hal_perf_client in the checked-out vendor policy;
+priv_app is in vendor_hal_perf_client in the checked-out vendor policy;
 system_app is not.
 
 SPDX-License-Identifier: Apache-2.0
@@ -28,8 +28,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 SEPOLICY = REPO / "aosp/vendor/ashfall/sepolicy"
 APPS = REPO / "aosp/vendor/ashfall/apps/AshFallParts"
+GPU_CAP = REPO / "aosp/vendor/ashfall/apps/AshFallGpuCap"
 HW = REPO / "aosp/vendor/ashfall/rp5/hw"
-FRAMEWORK_PATCHES = REPO / "patches/frameworks/base"
 VENDOR_CLIENTS = HERE / "vendor_hal_perf_client.te"
 
 META_CHARS = ".^$?*+|[({"
@@ -172,34 +172,42 @@ class GpuSepolicyTest(unittest.TestCase):
         self.assertIn("allow ashfall_hwd ashfall_gpu_sysfs:file rw_file_perms;", te)
 
     def test_perf_hal_bridge_in_vendor_client_domain(self):
-        # Issue #120: the cap is applied by system_server, not by ashfall-hwd
-        # writing the relabelled devfreq node and not by system_app (which the
-        # checked-out vendor policy does not put in vendor_hal_perf_client).
-        patches = list(FRAMEWORK_PATCHES.glob("*gpu-cap-perf-hal*.patch"))
-        self.assertEqual(len(patches), 1)
-        patch = patches[0].read_text()
-        self.assertIn(
-            "services/java/com/android/server/ashfall/AshFallGpuCapService.java",
-            patch)
-        self.assertIn("SystemServer.java", patch)
-        self.assertIn("AshFallGpuCapService.start()", patch)
-        self.assertIn("vendor.qti.hardware.perf-V2.3-java", patch)
-        self.assertIn("vendor.qti.hardware.perf.V2_3.IPerf", patch)
-        self.assertIn(GPU_MAX_FREQ_OPCODE, patch)
-        self.assertIn("perfLockAcquire", patch)
-        self.assertIn('"ashfall.perf.gpu_apply_mhz"', patch)
-        self.assertIn('"ashfall.perf.gpu_applied_mhz"', patch)
-        # Event-driven, with a long fallback: no 1 s idle timer.
-        self.assertIn("addChangeCallback", patch)
-        self.assertIn("FALLBACK_MS", patch)
+        # Issue #120: the cap is applied by a small system_ext priv-app helper,
+        # not by ashfall-hwd writing the relabelled devfreq node and not by the
+        # Parts system_app (which the checked-out vendor policy does not put in
+        # vendor_hal_perf_client).  services.impl is part of the generic system
+        # image and cannot statically link the vendor HIDL Java module.
+        bp = (GPU_CAP / "Android.bp").read_text()
+        self.assertIn('name: "AshFallGpuCap"', bp)
+        self.assertIn("vendor.qti.hardware.perf-V2.3-java", bp)
+        self.assertIn("privileged: true", bp)
+        self.assertIn("system_ext_specific: true", bp)
 
-        # The bridge runs in system_server, so the vendor policy must actually
-        # list that domain as a vendor_hal_perf client.  Keep system_app out:
-        # it is not a member and the app must not be the caller.
+        manifest = (GPU_CAP / "AndroidManifest.xml").read_text()
+        self.assertIn('package="org.ashfall.gpucap"', manifest)
+        self.assertIn('android:persistent="true"', manifest)
+        self.assertIn("LOCKED_BOOT_COMPLETED", manifest)
+
+        bridge = (GPU_CAP / "src/org/ashfall/gpucap/GpuCapBridge.java").read_text()
+        self.assertIn("vendor.qti.hardware.perf.V2_3.IPerf", bridge)
+        self.assertIn(GPU_MAX_FREQ_OPCODE, bridge)
+        self.assertIn("perfLockAcquire", bridge)
+        self.assertIn('"ashfall.perf.gpu_apply_mhz"', bridge)
+        self.assertIn('"ashfall.perf.gpu_applied_mhz"', bridge)
+        # Event-driven, with a long fallback: no 1 s idle timer.
+        self.assertIn("addChangeCallback", bridge)
+        self.assertIn("FALLBACK_MS", bridge)
+
+        apps_mk = (REPO / "aosp/vendor/ashfall/apps.mk").read_text()
+        self.assertIn("AshFallGpuCap", apps_mk)
+
+        # The helper runs in priv_app, so the vendor policy must actually list
+        # that domain as a vendor_hal_perf client.  Keep system_app out: it is
+        # not a member and the Parts app must not be the caller.
         clients = set(re.findall(
             r"hal_client_domain\(\s*([A-Za-z0-9_]+)\s*,\s*vendor_hal_perf\s*\)",
             VENDOR_CLIENTS.read_text()))
-        self.assertIn("system_server", clients)
+        self.assertIn("priv_app", clients)
         self.assertNotIn("system_app", clients)
 
         # Regression guard: the Parts app is not the bridge.
@@ -215,8 +223,8 @@ class GpuSepolicyTest(unittest.TestCase):
 
         props = (SEPOLICY / "ashfall_props.te").read_text()
         self.assertIn("set_prop(ashfall_hwd, ashfall_perf_prop)", props)
-        self.assertIn("get_prop(system_server, ashfall_perf_prop)", props)
-        self.assertIn("set_prop(system_server, ashfall_perf_prop)", props)
+        self.assertIn("get_prop(priv_app, ashfall_perf_prop)", props)
+        self.assertIn("set_prop(priv_app, ashfall_perf_prop)", props)
 
 
 if __name__ == "__main__":
