@@ -141,6 +141,62 @@ dev_fastboot_devices() {
   dev_sh 'timeout 25 fastboot devices 2>/dev/null' | awk 'NF>=2 {print $1, $2}'
 }
 
+# _dev_count <text>: number of non-empty lines (0 when empty)
+_dev_count() {
+  local n
+  n=$(printf '%s\n' "${1:-}" | grep -c . || true)
+  printf '%s' "${n:-0}"
+}
+
+# _dev_is_network <serial>: true for a wireless adb/fastboot entry (host:port).
+# USB serials never contain ':'.
+_dev_is_network() { [[ $1 == *:* ]]; }
+
+# dev_candidates: "<kind> <serial> <state>" lines for devices we can act on.
+#
+# A single USB fastboot device is authoritative: wireless (host:port) entries
+# and adb entries that cannot be used (offline/unauthorized/...) are noise in
+# that case and are ignored (issue #48: a stale 192.168.0.77:<port> entry must
+# not hide the RP5 sitting in the bootloader over USB).  Without a USB fastboot
+# device every adb entry is kept, so a lone offline/unauthorized device still
+# reports its real state to the caller.
+dev_candidates() {
+  local fb adb nfb_usb serial state
+  fb=$(dev_fastboot_devices || true)
+  adb=$(dev_adb_devices || true)
+  nfb_usb=$(printf '%s\n' "$fb" | awk 'NF && $1 !~ /:/' | grep -c . || true)
+
+  while read -r serial state; do
+    [[ -n $serial ]] || continue
+    if (( nfb_usb == 1 )); then
+      if _dev_is_network "$serial"; then continue; fi
+      case $state in
+        device|recovery|sideload) ;;
+        *) continue ;;
+      esac
+    fi
+    printf 'adb %s %s\n' "$serial" "$state"
+  done <<<"$adb"
+
+  while read -r serial state; do
+    [[ -n $serial ]] || continue
+    if (( nfb_usb == 1 )) && _dev_is_network "$serial"; then continue; fi
+    printf 'fastboot %s %s\n' "$serial" "$state"
+  done <<<"$fb"
+}
+
+# dev_print_candidates [candidates]: list candidates on stderr when ambiguous.
+dev_print_candidates() {
+  local lines=${1:-} kind serial state
+  [[ -n $lines ]] || lines=$(dev_candidates || true)
+  warn "several devices visible on ${BUILD_HOST:-the build host}:"
+  while read -r kind serial state; do
+    [[ -n $serial ]] || continue
+    warn "  $kind $serial ($state)"
+  done <<<"$lines"
+  warn "use --serial <serial> to choose one (or disconnect the others)"
+}
+
 # dev_usb_ids: raw `lsusb` lines for Android/Qualcomm vendor IDs (for reports)
 dev_usb_ids() {
   host_sh 'lsusb 2>/dev/null | grep -E "18d1:|05c6:|2dc8:" || true'
@@ -148,57 +204,75 @@ dev_usb_ids() {
 
 # dev_mode: prints one of none|fastboot|fastbootd|android|recovery|sideload|
 #           unauthorized|offline|ambiguous
+# When ambiguous it also prints the candidate serials + states on stderr.
 dev_mode() {
-  local fb adb
-  fb=$(dev_fastboot_devices || true)
-  adb=$(dev_adb_devices || true)
-  local nfb nadb
-  nfb=$(printf '%s' "$fb" | grep -c . || true)
-  nadb=$(printf '%s' "$adb" | grep -c . || true)
-  if (( nfb > 1 || nadb > 1 )); then echo ambiguous; return 0; fi
-  if (( nfb == 1 )); then
-    DEV_SERIAL=${fb%% *}
-    if [[ $(dev_fb_value is-userspace) == yes ]]; then
-      echo fastbootd
-    else
-      echo fastboot
-    fi
+  local candidates count kind serial state
+  candidates=$(dev_candidates || true)
+  count=$(_dev_count "$candidates")
+  if (( count > 1 )); then
+    dev_print_candidates "$candidates"
+    echo ambiguous
     return 0
   fi
-  if (( nadb == 1 )); then
-    case ${adb#* } in
-      device) echo android ;;
-      recovery) echo recovery ;;
-      sideload) echo sideload ;;
-      unauthorized) echo unauthorized ;;
-      offline) echo offline ;;
+  if (( count == 1 )); then
+    read -r kind serial state <<<"$candidates"
+    case $kind in
+      fastboot)
+        DEV_SERIAL=$serial
+        if [[ $(dev_fb_value is-userspace) == yes ]]; then
+          echo fastbootd
+        else
+          echo fastboot
+        fi
+        ;;
+      adb)
+        case $state in
+          device) echo android ;;
+          recovery) echo recovery ;;
+          sideload) echo sideload ;;
+          unauthorized) echo unauthorized ;;
+          offline) echo offline ;;
+          *) echo unknown ;;
+        esac
+        ;;
       *) echo unknown ;;
     esac
     return 0
   fi
+  # Nothing matched: keep the explicit unauthorized hint from raw adb output.
   if dev_sh 'timeout 25 adb devices 2>/dev/null' | grep -q unauthorized; then
     echo unauthorized; return 0
   fi
   echo none
 }
 
-# dev_serial: the single connected serial (empty if none/ambiguous)
+# dev_serial: the single usable connected serial (empty if none/ambiguous)
 dev_serial() {
-  local s
-  s=$({ dev_fastboot_devices; dev_adb_devices; } | awk 'NF {print $1}' | sort -u)
-  [[ $(printf '%s\n' "$s" | grep -c .) == 1 ]] && printf '%s\n' "$s"
+  local candidates serials
+  candidates=$(dev_candidates || true)
+  serials=$(printf '%s\n' "$candidates" | awk 'NF {print $2}' | sort -u)
+  [[ $(_dev_count "$serials") == 1 ]] && printf '%s\n' "$serials"
 }
 
 # dev_resolve_serial [hint]: set DEV_SERIAL from hint/env or autodetect; dies on ambiguity.
 dev_resolve_serial() {
-  local hint=${1:-${ANDROID_SERIAL:-}}
+  local hint=${1:-${ANDROID_SERIAL:-}} candidates count
   if [[ -n $hint ]]; then
     DEV_SERIAL=$hint
   else
     DEV_SERIAL=$(dev_serial || true)
   fi
-  [[ -n ${DEV_SERIAL:-} ]] || die "no device found via adb/fastboot on $BUILD_HOST (check USB cable + mode)"
-  printf '%s\n' "$DEV_SERIAL"
+  if [[ -n ${DEV_SERIAL:-} ]]; then
+    printf '%s\n' "$DEV_SERIAL"
+    return 0
+  fi
+  candidates=$(dev_candidates || true)
+  count=$(_dev_count "$candidates")
+  if (( count > 1 )); then
+    dev_print_candidates "$candidates"
+    die "cannot determine the device serial: several devices visible on $BUILD_HOST (use --serial <serial>)"
+  fi
+  die "no device found via adb/fastboot on $BUILD_HOST (check USB cable + mode)"
 }
 
 # --- mode transitions --------------------------------------------------------

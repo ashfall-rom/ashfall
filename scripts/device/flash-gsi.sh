@@ -243,7 +243,14 @@ preflight_device() {
     return 0
   fi
   MODE=$(dev_mode)
-  if [[ $MODE == none || $MODE == ambiguous ]]; then
+  if [[ $MODE == ambiguous ]]; then
+    if ((DRY_RUN)); then
+      warn "several devices visible on $BUILD_HOST; showing an offline plan (use --serial to pick one)"
+      return 0
+    fi
+    die "cannot pick a device on $BUILD_HOST: several devices visible (candidates above); pass --serial <serial>"
+  fi
+  if [[ $MODE == none ]]; then
     if ((DRY_RUN)); then
       warn "no usable device on $BUILD_HOST right now; showing an offline plan"
       return 0
