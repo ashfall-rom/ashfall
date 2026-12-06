@@ -112,8 +112,8 @@ index 000000000..152530e0f
 + * {@code ashfall.perf.gpu_apply_mhz}; this class writes the acknowledgement to
 + * {@code ashfall.perf.gpu_applied_mhz}.
 + *
-+ * <p>The bridge is event-driven (property callback) with a long recovery poll,
-+ * so it adds no periodic idle timer.
++ * <p>The bridge is event-driven (property callback) with a long 15 s fallback
++ * poll as its only timer.
 + */
 +public final class AshFallGpuCapService {
 +    private static final String TAG = "AshFallGpuCap";

@@ -402,8 +402,8 @@ is `0` (indefinite) and the bridge releases the old handle before acquiring a
 new one on a cap change.
 
 The service starts at the end of `SystemServer.startOtherServices()`, wakes on
-the `ashfall.perf.gpu_apply_mhz` property change, and has a 15 s recovery poll
-(no periodic idle timer).  `system_server` is always alive, so the lock has no
+the `ashfall.perf.gpu_apply_mhz` property change, and has a long 15 s fallback
+poll as its only timer.  `system_server` is always alive, so the lock has no
 app-lifecycle failure mode; the only delay is the short boot window before
 that late startOtherServices point, and the OC table itself is stable at
 1000 MHz, so this window is a policy/thermal-margin issue, not a fault path.
