@@ -23,7 +23,8 @@ system_internal_prop(ashfall_status_prop)
 system_internal_prop(ashfall_ui_prop)
 system_internal_prop(ashfall_perf_prop)
 
-# The UI is the only writer of the settings.
+# The UI is the only writer of the settings.  (ashfall_hwd also writes the
+# #120 GPU-cap bridge request, which is not a user setting.)
 set_prop(system_app, ashfall_prop)
 set_prop(system_app, ashfall_ui_prop)
 set_prop(system_app, ashfall_perf_prop)
@@ -53,3 +54,19 @@ get_prop(ashfall_hwd, ashfall_perf_prop)
 set_prop(ashfall_hwd, ashfall_status_prop)
 set_prop(ashfall_rp5_input, ashfall_status_prop)
 get_prop(system_app, ashfall_status_prop)
+
+# system_app reads the perf settings (the selected cap, idle timer and
+# throttle override), so it needs get_prop on the prefix - not just the
+# ashfall_prop one.
+get_prop(system_app, ashfall_perf_prop)
+
+# #120: the GPU cap bridge.  ashfall_hwd publishes the resolved cap as
+# ashfall.perf.gpu_apply_mhz; the AshFallGpuCap helper (a system_ext priv-app,
+# so it runs in priv_app - a vendor_hal_perf client in the checked-out vendor
+# policy) calls the vendor perf HAL and broadcasts the acknowledgement to the
+# Parts system_app, which writes ashfall.perf.gpu_applied_mhz; the daemon reads
+# that ack.  system_app is NOT in vendor_hal_perf_client, so the Parts app
+# cannot be the caller.  priv_app is neverallowed to set properties, so it only
+# gets get_prop here.
+set_prop(ashfall_hwd, ashfall_perf_prop)
+get_prop(priv_app, ashfall_perf_prop)

@@ -3,16 +3,19 @@
  *
  * Contract: docs/phase6.md section 3.  Device notes: docs/rp5/gpu.md.
  *
- * The GPU devfreq max_freq node is the only writable interface exposed by the
- * stock msm_kgsl module: writing a frequency from the DT table raises/lowers
- * the software cap the msm-adreno-tz governor may use.  The kernel still
- * enforces the GPU cooling-device trips, so the cap is a ceiling, not a
- * thermal bypass.
+ * The GPU devfreq min_freq/max_freq nodes are owned by the vendor perf HAL
+ * (PERFD-SERVER): it reads and writes them for vendor GPU boosts.  Relabelling
+ * them to a system_ext type makes those accesses fail in an enforcing build
+ * (issue #120), so the daemon never opens them.  Instead it resolves the cap
+ * from the DT table and hands the MHz value to a system_server bridge, which
+ * calls the vendor perf HAL's GPU max-frequency opcode (`GPU_MAX_FREQ`,
+ * 0x42810000).  The bridge acknowledgement is the only
+ * confirmation the daemon publishes, so status is -1 while it is pending.
  *
- * The nodes are opened through their resolved device paths, not through
- * /sys/class/kgsl: those class symlinks are labelled vendor_sysfs_kgsl and
- * following them needs a vendor-private `lnk_file read` allow that system_ext
- * policy cannot add (issue #115).
+ * The telemetry and idle_timer nodes are opened through their resolved device
+ * paths, not through /sys/class/kgsl: those class symlinks are labelled
+ * vendor_sysfs_kgsl and following them needs a vendor-private `lnk_file read`
+ * allow that system_ext policy cannot add (issue #115).
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -81,8 +84,8 @@ static void gpu_load_freqs(gpu_state *state)
     if (!state->freqs_path) {
         if (!logged_missing) {
             logged_missing = true;
-            ah_logf(AH_LOG_WARN, "gpu: %s unavailable; GPU cap stays at the "
-                    "boot default", GPU_AVAILABLE_FREQS);
+            ah_logf(AH_LOG_WARN, "gpu: %s unavailable; cap not published",
+                    GPU_AVAILABLE_FREQS);
         }
         return;
     }
@@ -90,8 +93,8 @@ static void gpu_load_freqs(gpu_state *state)
     if (len <= 0) {
         if (!logged_missing) {
             logged_missing = true;
-            ah_logf(AH_LOG_WARN, "gpu: %s unavailable; GPU cap stays at the "
-                    "boot default", GPU_AVAILABLE_FREQS);
+            ah_logf(AH_LOG_WARN, "gpu: %s unavailable; cap not published",
+                    GPU_AVAILABLE_FREQS);
         }
         return;
     }
@@ -148,16 +151,36 @@ void gpu_state_init(gpu_state *state)
         return;
     memset(state, 0, sizeof(*state));
     state->applied_mhz = -1;
+    state->bridge_mhz = -1;
     state->bus_split = -1;
+}
+
+void gpu_set_bridge(gpu_state *state, gpu_bridge_set_fn set,
+                    gpu_bridge_get_fn get, void *ctx)
+{
+    if (!state)
+        return;
+    state->bridge_set = set;
+    state->bridge_get = get;
+    state->bridge_ctx = ctx;
+}
+
+/* Release a lock the bridge may still hold (node gone, daemon stopping). */
+static void gpu_bridge_release(gpu_state *state)
+{
+    if (!state || !state->bridge_set || !state->bridge_sent)
+        return;
+    state->bridge_set(state->bridge_ctx, -1);
+    state->bridge_sent = false;
+    state->bridge_mhz = -1;
 }
 
 int gpu_apply(gpu_state *state, int request_mhz)
 {
     int request;
     int target_hz;
-    int actual_mhz;
-    int readback_hz = 0;
-    static bool logged_missing_max;
+    int target_mhz;
+    static bool logged_missing_bridge;
     bool was_applied;
     int was_mhz;
     int was_request;
@@ -167,8 +190,8 @@ int gpu_apply(gpu_state *state, int request_mhz)
     if (!state->available)
         gpu_load_freqs(state);
     if (!state->available) {
+        gpu_bridge_release(state);
         state->applied = false;
-        state->applied_hz = 0;
         state->applied_mhz = -1;
         return -1;
     }
@@ -178,15 +201,11 @@ int gpu_apply(gpu_state *state, int request_mhz)
     was_request = state->request_mhz;
     state->request_mhz = request_mhz;
 
-    if (!state->max_path) {
-        state->max_path = pick_path(GPU_DEVFREQ_MAX, GPU_DEVFREQ_MAX_LEGACY);
-        state->min_path = pick_path(GPU_DEVFREQ_MIN, GPU_DEVFREQ_MIN_LEGACY);
-    }
-    if (!state->max_path) {
-        if (!logged_missing_max) {
-            logged_missing_max = true;
-            ah_logf(AH_LOG_WARN, "gpu: %s unavailable; cap not applied",
-                    GPU_DEVFREQ_MAX);
+    if (!state->bridge_set) {
+        if (!logged_missing_bridge) {
+            logged_missing_bridge = true;
+            ah_logf(AH_LOG_WARN,
+                    "gpu: no vendor perf HAL bridge installed; cap not applied");
         }
         state->applied = false;
         state->applied_mhz = -1;
@@ -202,50 +221,48 @@ int gpu_apply(gpu_state *state, int request_mhz)
     target_hz = pick_hz(state, request);
     if (target_hz <= 0)
         return -1;
+    target_mhz = mhz_from_hz(target_hz);
 
-    if (!state->applied || state->applied_hz != target_hz) {
-        if (sysfs_write_int(state->max_path, target_hz) != 0) {
-            /* devfreq refuses a max_freq below min_freq; the governor may have
-             * raised min_freq above the requested cap.  Lower min_freq first
-             * (never raise it), then retry once. */
-            int min_hz = 0;
-
-            if (state->min_path &&
-                sysfs_read_int(state->min_path, &min_hz) == 0 &&
-                min_hz > target_hz) {
-                ah_logf(AH_LOG_INFO,
-                        "gpu: min_freq %d Hz > cap %d Hz; lowering min_freq",
-                        min_hz, target_hz);
-                sysfs_write_int(state->min_path, target_hz);
-                if (sysfs_write_int(state->max_path, target_hz) != 0)
-                    return -1;
-            } else {
-                return -1;
-            }
+    /* Publish the resolved DT step, not the raw request: the app is a dumb
+     * bridge and must not have to know whether the OC table is active.  Only
+     * send it on change; the app reads the property once at boot and then
+     * polls, so a lost app start still races us only until its first read. */
+    if (!state->bridge_sent || state->bridge_mhz != target_mhz) {
+        if (state->bridge_set(state->bridge_ctx, target_mhz) != 0) {
+            state->applied = false;
+            state->applied_mhz = -1;
+            return -1;
         }
-        state->applied = true;
-        state->applied_hz = target_hz;
+        state->bridge_sent = true;
+        state->bridge_mhz = target_mhz;
+        state->applied = false; /* wait for the bridge acknowledgement */
+        state->applied_mhz = -1;
     }
 
-    actual_mhz = mhz_from_hz(target_hz);
-    if (sysfs_read_int(state->max_path, &readback_hz) == 0 && readback_hz > 0)
-        actual_mhz = mhz_from_hz(readback_hz);
+    if (state->bridge_get &&
+        state->bridge_get(state->bridge_ctx) == target_mhz) {
+        state->applied = true;
+        state->applied_mhz = target_mhz;
+    } else {
+        state->applied = false;
+        state->applied_mhz = -1;
+    }
 
-    /* The kernel clamps to a DT step; report the step, not the request. */
-    if (!was_applied || was_mhz != actual_mhz || was_request != request_mhz) {
-        if (actual_mhz > GPU_STOCK_MHZ) {
+    /* The DT table clamps the request; report the step, not the request. */
+    if (state->applied &&
+        (!was_applied || was_mhz != target_mhz || was_request != request_mhz)) {
+        if (target_mhz > GPU_STOCK_MHZ) {
             ah_logf(AH_LOG_INFO, "gpu: cap %d MHz (OC, requested %d MHz)",
-                    actual_mhz, request_mhz);
+                    target_mhz, request_mhz);
         } else if (request_mhz > GPU_STOCK_MHZ) {
             ah_logf(AH_LOG_INFO,
                     "gpu: requested %d MHz is not in the DT table; cap %d MHz",
-                    request_mhz, actual_mhz);
+                    request_mhz, target_mhz);
         } else {
-            ah_logf(AH_LOG_INFO, "gpu: cap %d MHz", actual_mhz);
+            ah_logf(AH_LOG_INFO, "gpu: cap %d MHz", target_mhz);
         }
     }
-    state->applied_mhz = actual_mhz;
-    return actual_mhz;
+    return state->applied ? target_mhz : -1;
 }
 
 int gpu_status_mhz(const gpu_state *state)

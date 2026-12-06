@@ -66,6 +66,10 @@ _Static_assert(HWD_VALUE_WATCH_MAX >= FAN_CURVE_MAX_LEN + 1,
 #define PROP_PERF_PERMANENT "persist.ashfall.perf.throttle_override_permanent"
 #define PROP_GPU_MAX_MHZ "persist.ashfall.perf.gpu_max_mhz"
 #define PROP_GPU_IDLE_MS "persist.ashfall.perf.gpu_idle_ms"
+/* #120: resolved cap handed to the system_server bridge, which calls the
+ * vendor perf HAL (GPU_MAX_FREQ).  The daemon never opens devfreq min/max. */
+#define PROP_GPU_APPLY_MHZ "ashfall.perf.gpu_apply_mhz"
+#define PROP_GPU_APPLIED_MHZ "ashfall.perf.gpu_applied_mhz"
 #define PROP_CPU_MAX_SILVER "persist.ashfall.perf.cpu_max_silver"
 #define PROP_CPU_MAX_GOLD "persist.ashfall.perf.cpu_max_gold"
 #define PROP_CPU_MAX_PRIME "persist.ashfall.perf.cpu_max_prime"
@@ -113,8 +117,11 @@ _Static_assert(HWD_VALUE_WATCH_MAX >= FAN_CURVE_MAX_LEN + 1,
 /* Full thermal sweep period: re-picks the hottest zones (a few temp reads,
  * see thermal.h for why the daemon does not read all 16 zones per tick). */
 #define THERMAL_SWEEP_MS 300000
-/* Retry while the kgsl devfreq node is not up yet (vendor init/class core). */
+/* Retry while the kgsl DT table is not up yet (vendor init/class core), and
+ * poll quickly while the system_server -> perf HAL bridge has not
+ * acknowledged the cap yet. */
 #define GPU_RETRY_MS 5000
+#define GPU_BRIDGE_POLL_MS 500
 /* Retry while cpufreq / /data is not up yet (class core ordering). */
 #define CPU_RETRY_MS 5000
 #define MEM_RETRY_MS 5000
@@ -460,6 +467,26 @@ static void publish_mem_status(const mem_state *mem, int *cache)
     publish_int(STATUS_MEM_SWAP_MB, mem->swap_mb, &cache[0]);
     publish_int(STATUS_MEM_SWAP_TOTAL_KB, swap_total, &cache[1]);
     publish_int(STATUS_MEM_SWAP_USED_KB, swap_used, &cache[2]);
+}
+
+/* #120: the GPU cap goes through the vendor perf HAL, which only domains in
+ * vendor_hal_perf_client may call.  ashfall_hwd is a system_ext coredomain, so
+ * the system_server bridge watches the resolved MHz property and calls
+ * GPU_MAX_FREQ (0x42810000), then writes the acknowledgement.  The checked-out
+ * vendor policy has hal_client_domain(system_server, vendor_hal_perf) and not
+ * system_app.  The daemon never touches devfreq min/max, so PERFD-SERVER keeps
+ * its stock vendor_sysfs_kgsl access. */
+static int gpu_bridge_set(void *ctx, int mhz)
+{
+    (void)ctx;
+    prop_set_int(PROP_GPU_APPLY_MHZ, mhz);
+    return 0;
+}
+
+static int gpu_bridge_get(void *ctx)
+{
+    (void)ctx;
+    return prop_get_int(PROP_GPU_APPLIED_MHZ, -1);
 }
 
 static void publish_gpu_status(const gpu_state *gpu,
@@ -894,6 +921,7 @@ int main(void)
     memset(&status, 0, sizeof(status));
     memset(&gpu_status, 0, sizeof(gpu_status));
     gpu_state_init(&gpu);
+    gpu_set_bridge(&gpu, gpu_bridge_set, gpu_bridge_get, NULL);
     cpu_state_init(&cpu);
     cpu_load_init(&cpu_load);
     mem_state_init(&mem);
@@ -962,7 +990,8 @@ int main(void)
                                      GPU_MIN_MHZ, GPU_MAX_MHZ);
     gpu_apply(&gpu, gpu_request);
     publish_gpu_status(&gpu, &gpu_status);
-    next_gpu_ms = now + (gpu.available && gpu.applied ? 0 : GPU_RETRY_MS);
+    next_gpu_ms = now + (gpu.available && gpu.applied ? 0
+                                                      : GPU_BRIDGE_POLL_MS);
 
     /* CPU caps/governor and memory (#124, #141): the kernel resets
      * scaling_max_freq/governor at boot and the swapfile is runtime state, so
@@ -1176,7 +1205,7 @@ int main(void)
                 gpu_apply(&gpu, request);
                 gpu_request = request;
                 next_gpu_ms = now + ((gpu.available && gpu.applied)
-                                         ? 0 : GPU_RETRY_MS);
+                                         ? GPU_RETRY_MS : GPU_BRIDGE_POLL_MS);
                 publish_gpu_status(&gpu, &gpu_status);
             }
 

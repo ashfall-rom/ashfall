@@ -12,20 +12,21 @@ type ashfall_hwd_exec, system_file_type, exec_type, file_type;
 type ashfall_fan_sysfs, fs_type, sysfs_type;
 type ashfall_led_sysfs, fs_type, sysfs_type;
 
-# GPU devfreq cap (phase 6, docs/phase6.md section 3).  The stock vendor policy
-# labels /sys/devices/.../kgsl-3d0/** vendor_sysfs_kgsl (a vendor type that the
-# system_ext policy build cannot reference).  A handful of *resolved* attributes
-# are relabelled with this type via exact-path file_contexts entries - and
-# genfs_contexts as a fallback - so a coredomain may use them without any
-# generic sysfs access (ashfall-hwd must not follow the /sys/class/kgsl
-# symlinks, which stay vendor-labelled; issue #115):
+# GPU kgsl telemetry and idle_timer (phase 6, docs/phase6.md section 3).  The
+# stock vendor policy labels /sys/devices/.../kgsl-3d0/** vendor_sysfs_kgsl (a
+# vendor type that the system_ext policy build cannot reference).  A handful of
+# *resolved* attributes are relabelled with this type via exact-path
+# file_contexts entries - and genfs_contexts as a fallback - so a coredomain
+# may use them without any generic sysfs access (ashfall-hwd must not follow
+# the /sys/class/kgsl symlinks, which stay vendor-labelled; issue #115):
 #   .../kgsl/kgsl-3d0/gpu_available_frequencies   (read: DT step table)
-#   .../devfreq/3d00000.qcom,kgsl-3d0/max_freq    (read/write: the cap)
-#   .../devfreq/3d00000.qcom,kgsl-3d0/min_freq    (write: devfreq floor rescue)
 #   .../kgsl/kgsl-3d0/gpuclk                      (read: live clock, gpu_mhz)
 #   .../kgsl/kgsl-3d0/gpu_busy_percentage         (read: gpu_load_pct, wave 3)
 #   .../kgsl/kgsl-3d0/idle_timer                  (write: keep GPU clocks #130)
 #   .../kgsl/kgsl-3d0/bus_split                   (write: bus_boost #277)
+# The devfreq min_freq/max_freq attributes are NOT here: they stay
+# vendor_sysfs_kgsl so the vendor perf HAL (PERFD-SERVER) keeps its boosts, and
+# the cap goes through the system_server -> perf HAL bridge (#120).
 # Directory traversal is covered by the stock vendor rule
 # `allow { domain - isolated_app_all } vendor_sysfs_kgsl:dir search`.
 type ashfall_gpu_sysfs, fs_type, sysfs_type;
@@ -53,10 +54,9 @@ allow ashfall_hwd ashfall_led_sysfs:dir r_dir_perms;
 allow ashfall_hwd ashfall_led_sysfs:lnk_file read;
 allow ashfall_hwd ashfall_led_sysfs:file rw_file_perms;
 
-# GPU devfreq cap (phase 6): the kgsl attributes relabelled with
-# ashfall_gpu_sysfs.  max_freq is 0660 root:root and is the only writable one
-# (gpuclk/gpu_busy_percentage are read-only, the daemon only reads them); the
-# daemon runs as root and is the only writer of the cap.
+# GPU kgsl attributes relabelled with ashfall_gpu_sysfs (telemetry + the
+# idle_timer/bus_split writes).  The cap itself never touches devfreq min/max
+# here; it goes through the perf HAL bridge (#120).
 allow ashfall_hwd ashfall_gpu_sysfs:file rw_file_perms;
 allow ashfall_hwd ashfall_gpu_sysfs:lnk_file read;
 

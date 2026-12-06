@@ -34,9 +34,7 @@ static int g_failures;
 /* Phase 6: the daemon opens the resolved device paths, never the
  * /sys/class/kgsl symlinks (issue #115).  Mirror that layout in the fake tree. */
 #define FAKE_KGSL_DEV "/sys/devices/platform/soc/3d00000.qcom,kgsl-3d0"
-#define FAKE_KGSL_DEVFREQ FAKE_KGSL_DEV "/devfreq/3d00000.qcom,kgsl-3d0"
 #define FAKE_KGSL_LEGACY "/sys/devices/soc/3d00000.qcom,kgsl-3d0"
-#define FAKE_KGSL_DEVFREQ_LEGACY FAKE_KGSL_LEGACY "/devfreq/3d00000.qcom,kgsl-3d0"
 #define FAKE_KGSL_LEGACY_KGSL FAKE_KGSL_LEGACY "/kgsl/kgsl-3d0"
 
 #define CHECK(cond)                                                            \
@@ -201,11 +199,9 @@ static int make_sysfs(void)
     write_file("/sys/class/sn3112r/led/enable", "0\n");
     write_file("/sys/class/sn3112r/led/brightness", "0-0:0:0\n");
 
-    /* GPU devfreq cap (phase 6): stock DT table, 670 MHz top. */
-    mkdir_p(FAKE_KGSL_DEVFREQ);
+    /* GPU telemetry (phase 6): stock DT table, 670 MHz top.  The cap itself
+     * goes through the perf HAL bridge, so no devfreq max_freq/min_freq. */
     mkdir_p(FAKE_KGSL_DEV "/kgsl/kgsl-3d0");
-    write_file(FAKE_KGSL_DEVFREQ "/max_freq", "670000000\n");
-    write_file(FAKE_KGSL_DEVFREQ "/min_freq", "305000000\n");
     write_file(FAKE_KGSL_DEV "/kgsl/kgsl-3d0/gpu_available_frequencies",
                "670000000 587000000 525000000 490000000 441600000 400000000 "
                "305000000\n");
@@ -1330,44 +1326,104 @@ static void test_throttle(void)
 }
 
 
-/* --- phase 6: GPU max-frequency cap ------------------------------------- */
+/* --- phase 6: GPU max-frequency cap through the perf HAL bridge ---------- */
+
+/* Fake system_app -> vendor perf HAL bridge (issue #120).  The daemon only
+ * publishes MHz and reads the acknowledgement; it must never write devfreq. */
+static int g_bridge_requested;
+static int g_bridge_ack;
+static bool g_bridge_auto_ack;
+static bool g_bridge_set_fails;
+
+static void bridge_reset(void)
+{
+    g_bridge_requested = -1;
+    g_bridge_ack = -1;
+    g_bridge_auto_ack = true;
+    g_bridge_set_fails = false;
+}
+
+static int bridge_set(void *ctx, int mhz)
+{
+    (void)ctx;
+    if (g_bridge_set_fails)
+        return -1;
+    g_bridge_requested = mhz;
+    if (g_bridge_auto_ack)
+        g_bridge_ack = mhz;
+    return 0;
+}
+
+static int bridge_get(void *ctx)
+{
+    (void)ctx;
+    return g_bridge_ack;
+}
+
+static void gpu_test_init(gpu_state *gpu)
+{
+    gpu_state_init(gpu);
+    gpu_set_bridge(gpu, bridge_set, bridge_get, NULL);
+}
 
 static void test_gpu(void)
 {
     const char *prop = "persist.ashfall.perf.gpu_max_mhz";
-    const char *max_freq = FAKE_KGSL_DEVFREQ "/max_freq";
+    const char *freqs = FAKE_KGSL_DEV "/kgsl/kgsl-3d0/gpu_available_frequencies";
     gpu_state gpu;
 
-    gpu_state_init(&gpu);
+    bridge_reset();
+    gpu_test_init(&gpu);
     CHECK_EQ(gpu_apply(&gpu, 670), 670);
-    CHECK_EQ(read_int(max_freq), 670000000);
+    CHECK_EQ(g_bridge_requested, 670);
     CHECK_EQ(gpu_status_mhz(&gpu), 670);
     CHECK_EQ(gpu_status_oc(&gpu), 0);
 
     /* Stock DT table: 1000 MHz is not a step yet - logged no-op, not a crash. */
     CHECK_EQ(gpu_apply(&gpu, 1000), 670);
-    CHECK_EQ(read_int(max_freq), 670000000);
+    CHECK_EQ(g_bridge_requested, 670);
     CHECK_EQ(gpu_status_oc(&gpu), 0);
 
     /* After the OC vendor_boot, the OC steps are selectable. */
-    write_file(FAKE_KGSL_DEV "/kgsl/kgsl-3d0/gpu_available_frequencies",
+    write_file(freqs,
                "1000000000 940000000 850000000 765000000 670000000 587000000 "
                "525000000 490000000 441600000 400000000 305000000\n");
-    gpu_state_init(&gpu);
+    bridge_reset();
+    gpu_test_init(&gpu);
     CHECK_EQ(gpu_apply(&gpu, 1000), 1000);
-    CHECK_EQ(read_int(max_freq), 1000000000);
+    CHECK_EQ(g_bridge_requested, 1000);
     CHECK_EQ(gpu_status_mhz(&gpu), 1000);
     CHECK_EQ(gpu_status_oc(&gpu), 1);
 
     /* Highest available step <= the request. */
     CHECK_EQ(gpu_apply(&gpu, 900), 850);
-    CHECK_EQ(read_int(max_freq), 850000000);
+    CHECK_EQ(g_bridge_requested, 850);
     CHECK_EQ(gpu_apply(&gpu, 441), 400); /* 441.6 MHz is above 441 */
+    CHECK_EQ(g_bridge_requested, 400);
     CHECK_EQ(gpu_apply(&gpu, 305), 305);
-    CHECK_EQ(read_int(max_freq), 305000000);
+    CHECK_EQ(g_bridge_requested, 305);
     CHECK_EQ(gpu_apply(&gpu, 670), 670);
     CHECK_EQ(gpu_apply(&gpu, 1000), 1000);
-    CHECK_EQ(read_int(max_freq), 1000000000);
+    CHECK_EQ(g_bridge_requested, 1000);
+
+    /* The acknowledgement is asynchronous: until it matches, status is -1
+     * and the daemon retries without re-sending the same value. */
+    gpu_test_init(&gpu);
+    g_bridge_auto_ack = false;
+    CHECK_EQ(gpu_apply(&gpu, 670), -1);
+    CHECK_EQ(g_bridge_requested, 670);
+    CHECK_EQ(gpu_status_mhz(&gpu), -1);
+    CHECK_EQ(gpu_status_oc(&gpu), -1);
+    g_bridge_ack = 670;
+    CHECK_EQ(gpu_apply(&gpu, 670), 670);
+    CHECK_EQ(g_bridge_requested, 670);
+    CHECK_EQ(gpu_status_mhz(&gpu), 670);
+
+    /* A failing bridge is reported, not fatal. */
+    gpu_test_init(&gpu);
+    g_bridge_set_fails = true;
+    CHECK_EQ(gpu_apply(&gpu, 670), -1);
+    CHECK_EQ(gpu_status_mhz(&gpu), -1);
 
     /* The property is 305..1000, default 670, invalid -> 670. */
     unsetenv(prop);
@@ -1393,24 +1449,27 @@ static void test_gpu(void)
              670);
     unsetenv(prop);
 
-    /* A missing kgsl devfreq node is a logged no-op, not a crash. */
+    /* A DT table that disappears after boot releases the bridge lock and is a
+     * logged no-op, not a crash. */
+    bridge_reset();
+    gpu_test_init(&gpu);
+    CHECK_EQ(gpu_apply(&gpu, 670), 670);
     remove_rel(FAKE_KGSL_DEV);
-    gpu_state_init(&gpu);
+    gpu.available = false;
     CHECK_EQ(gpu_apply(&gpu, 1000), -1);
+    CHECK_EQ(g_bridge_requested, -1);
     CHECK_EQ(gpu_status_mhz(&gpu), -1);
     CHECK_EQ(gpu_status_oc(&gpu), -1);
 
     /* Older kona DT layouts expose the nodes under /sys/devices/soc/...; the
      * daemon falls back to that layout when the /platform level is absent. */
-    mkdir_p(FAKE_KGSL_DEVFREQ_LEGACY);
     mkdir_p(FAKE_KGSL_LEGACY_KGSL);
-    write_file(FAKE_KGSL_DEVFREQ_LEGACY "/max_freq", "670000000\n");
-    write_file(FAKE_KGSL_DEVFREQ_LEGACY "/min_freq", "305000000\n");
     write_file(FAKE_KGSL_LEGACY_KGSL "/gpu_available_frequencies",
                "1000000000 940000000 850000000 765000000 670000000 305000000\n");
-    gpu_state_init(&gpu);
+    bridge_reset();
+    gpu_test_init(&gpu);
     CHECK_EQ(gpu_apply(&gpu, 1000), 1000);
-    CHECK_EQ(read_int(FAKE_KGSL_DEVFREQ_LEGACY "/max_freq"), 1000000000);
+    CHECK_EQ(g_bridge_requested, 1000);
     CHECK_EQ(gpu_status_oc(&gpu), 1);
     remove_rel(FAKE_KGSL_LEGACY);
 }

@@ -14,28 +14,29 @@
 #   /sys/class/gpio5_pwm2/{state,duty,speed,period,thermal,en_backlight,...}
 genfscon sysfs /class/gpio5_pwm2     u:object_r:ashfall_fan_sysfs:s0
 
-# GPU devfreq cap (phase 6).  Fallback labels only: the stock vendor policy
-# labels these paths vendor_sysfs_kgsl through vendor_file_contexts, and
-# userspace (ueventd) applies a stored xattr, so the *file_contexts* exact-path
-# entries in this directory are what actually win.  These deep genfscon paths
-# are longer than the vendor `/class/kgsl` prefix and cover the case where the
-# vendor file_contexts rule is absent (e.g. a future stock image).
-#   readlink -f /sys/class/kgsl/kgsl-3d0/devfreq/max_freq on the RP5:
-#   /sys/devices/platform/soc/3d00000.qcom,kgsl-3d0/devfreq/3d00000.qcom,kgsl-3d0/max_freq
+# GPU kgsl telemetry and idle_timer (phase 6).  Fallback labels only: the stock
+# vendor policy labels these paths vendor_sysfs_kgsl through
+# vendor_file_contexts, and userspace (ueventd) applies a stored xattr, so the
+# *file_contexts* exact-path entries in this directory are what actually win.
+# These deep genfscon paths are longer than the vendor `/class/kgsl` prefix and
+# cover the case where the vendor file_contexts rule is absent (e.g. a future
+# stock image).
+#
+# devfreq/.../min_freq and max_freq are deliberately absent: they stay
+# vendor_sysfs_kgsl for PERFD-SERVER, and the cap goes through the vendor perf
+# HAL from the system_server bridge (#120).
+#   readlink -f /sys/class/kgsl/kgsl-3d0/gpuclk on the RP5:
+#   /sys/devices/platform/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpuclk
 genfscon sysfs /devices/platform/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpu_available_frequencies u:object_r:ashfall_gpu_sysfs:s0
 genfscon sysfs /devices/platform/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpuclk u:object_r:ashfall_gpu_sysfs:s0
 genfscon sysfs /devices/platform/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpu_busy_percentage u:object_r:ashfall_gpu_sysfs:s0
 genfscon sysfs /devices/platform/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/idle_timer u:object_r:ashfall_gpu_sysfs:s0
 genfscon sysfs /devices/platform/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/bus_split u:object_r:ashfall_gpu_sysfs:s0
-genfscon sysfs /devices/platform/soc/3d00000.qcom,kgsl-3d0/devfreq/3d00000.qcom,kgsl-3d0/max_freq u:object_r:ashfall_gpu_sysfs:s0
-genfscon sysfs /devices/platform/soc/3d00000.qcom,kgsl-3d0/devfreq/3d00000.qcom,kgsl-3d0/min_freq u:object_r:ashfall_gpu_sysfs:s0
 genfscon sysfs /devices/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpu_available_frequencies u:object_r:ashfall_gpu_sysfs:s0
 genfscon sysfs /devices/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpuclk u:object_r:ashfall_gpu_sysfs:s0
 genfscon sysfs /devices/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/gpu_busy_percentage u:object_r:ashfall_gpu_sysfs:s0
 genfscon sysfs /devices/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/idle_timer u:object_r:ashfall_gpu_sysfs:s0
 genfscon sysfs /devices/soc/3d00000.qcom,kgsl-3d0/kgsl/kgsl-3d0/bus_split u:object_r:ashfall_gpu_sysfs:s0
-genfscon sysfs /devices/soc/3d00000.qcom,kgsl-3d0/devfreq/3d00000.qcom,kgsl-3d0/max_freq u:object_r:ashfall_gpu_sysfs:s0
-genfscon sysfs /devices/soc/3d00000.qcom,kgsl-3d0/devfreq/3d00000.qcom,kgsl-3d0/min_freq u:object_r:ashfall_gpu_sysfs:s0
 
 # Stick LED controllers (sn3112l / sn3112r).  Each class has one device named
 # "led"; `/sys/class/sn3112{l,r}/led` are symlinks to these device dirs, which

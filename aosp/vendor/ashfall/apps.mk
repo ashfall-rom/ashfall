@@ -24,3 +24,11 @@ PRODUCT_PACKAGES += \
 # ---------------------------------------------------------------------------
 PRODUCT_PACKAGES += \
     AshFallParts
+
+# ---------------------------------------------------------------------------
+# AshFallGpuCap: tiny system_ext/priv-app helper that applies the GPU cap via
+# the stock vendor perf HAL (#120).  It runs in the priv_app domain, which is
+# a vendor_hal_perf client; the Parts app is system_app and is not.
+# ---------------------------------------------------------------------------
+PRODUCT_PACKAGES += \
+    AshFallGpuCap
