@@ -178,7 +178,7 @@ class GpuSepolicyTest(unittest.TestCase):
         # vendor_hal_perf_client).  services.impl is part of the generic system
         # image and cannot statically link the vendor HIDL Java module.
         mk = (GPU_CAP / "Android.mk").read_text()
-        self.assertIn("LOCAL_MODULE := AshFallGpuCap", mk)
+        self.assertIn("LOCAL_PACKAGE_NAME := AshFallGpuCap", mk)
         self.assertIn("vendor.qti.hardware.perf-V2.3-java", mk)
         self.assertIn("LOCAL_PRIVILEGED_MODULE := true", mk)
         self.assertIn("LOCAL_SYSTEM_EXT_MODULE := true", mk)
