@@ -50,6 +50,8 @@ public final class Perf {
      * The value belongs to the applied preset, not to a global setting.
      */
     public static final String GPU_IDLE_MS = "persist.ashfall.perf.gpu_idle_ms";
+    /** Acknowledgement written by the Parts system_app for the helper (#120). */
+    public static final String GPU_APPLIED_MHZ = "ashfall.perf.gpu_applied_mhz";
     /** Stock KGSL idle timer, and the value the Power editor offers. */
     public static final int GPU_IDLE_STOCK_MS = 80;
     public static final int GPU_IDLE_PERFORMANCE_MS = 10000;

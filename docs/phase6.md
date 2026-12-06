@@ -106,11 +106,13 @@ New property (already covered by the `persist.ashfall.perf.` ->
   vendor perf HAL (PERFD-SERVER, issue #120).
 - The `AshFallGpuCap` system_ext privileged app applies the cap with
   `vendor.qti.hardware.perf@2.3` `perfLockAcquire` and the GPU `GPU_MAX_FREQ`
-  opcode (`0xA`/minor `0x4`, `0x42810000`), then writes
-  `ashfall.perf.gpu_applied_mhz`.  It runs in `priv_app`, which the checked-out
-  vendor policy lists as a `vendor_hal_perf` client (`system_app` is not), and
-  is an app module rather than a `services.impl` dependency, so the generic
-  `aosp_shared_system_image` stays clean.  No vendor image update is needed.
+  opcode (`0xA`/minor `0x4`, `0x42810000`), then broadcasts the ack to the
+  Parts system_app, which writes `ashfall.perf.gpu_applied_mhz`.  It runs in
+  `priv_app`, which the checked-out vendor policy lists as a `vendor_hal_perf`
+  client (`system_app` is not), and is an app module rather than a
+  `services.impl` dependency, so the generic `aosp_shared_system_image` stays
+  clean.  `priv_app` is neverallowed to set properties, hence the broadcast.
+  No vendor image update is needed.
 - Clamp the request to the highest frequency in `gpu_available_frequencies`
   that is <= the request; a missing node or missing OC step is a logged no-op,
   not a crash.  Publish `ashfall.status.perf.gpu_max_mhz` only after the app

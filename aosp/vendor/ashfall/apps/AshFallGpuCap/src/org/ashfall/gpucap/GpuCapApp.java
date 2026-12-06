@@ -31,6 +31,6 @@ public final class GpuCapApp extends Application {
     public void onCreate() {
         super.onCreate();
         Log.i(TAG, "starting GPU cap bridge");
-        GpuCapBridge.start();
+        GpuCapBridge.start(this);
     }
 }

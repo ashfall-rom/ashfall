@@ -16,10 +16,14 @@
 
 package org.ashfall.gpucap;
 
+import android.content.Context;
+import android.content.Intent;
 import android.os.Process;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.util.Log;
+
+import java.util.ArrayList;
 
 import vendor.qti.hardware.perf.V2_3.IPerf;
 
@@ -43,7 +47,9 @@ import vendor.qti.hardware.perf.V2_3.IPerf;
 public final class GpuCapBridge {
     private static final String TAG = "AshFallGpuCap";
     private static final String PROP_APPLY = "ashfall.perf.gpu_apply_mhz";
-    private static final String PROP_APPLIED = "ashfall.perf.gpu_applied_mhz";
+    /** The Parts system_app writes the property; priv_app is neverallowed to. */
+    private static final String ACK_ACTION = "org.ashfall.parts.action.GPU_CAP_APPLIED";
+    private static final String ACK_EXTRA_MHZ = "mhz";
 
     /**
      * QTI perf-lock opcode GPU_MAX_FREQ: opcode group 0xA, minor 0x4 in
@@ -60,6 +66,7 @@ public final class GpuCapBridge {
     private static final long FALLBACK_MS = 15000;
 
     private static final Object sLock = new Object();
+    private static Context sContext;
     private static IPerf sPerf;
     private static int sHandle;
     private static int sLastTarget = Integer.MIN_VALUE;
@@ -71,11 +78,12 @@ public final class GpuCapBridge {
     private GpuCapBridge() {
     }
 
-    public static synchronized void start() {
+    public static synchronized void start(Context context) {
         if (sStarted) {
             return;
         }
         sStarted = true;
+        sContext = context.getApplicationContext();
         SystemProperties.addChangeCallback(GpuCapBridge::wake);
         final Thread thread = new Thread(GpuCapBridge::run, "AshFallGpuCap");
         thread.setDaemon(true);
@@ -147,8 +155,8 @@ public final class GpuCapBridge {
         release();
         try {
             final int handle = perf.perfLockAcquire(0, INDEFINITE_MS,
-                    new int[] {GPU_MAX_FREQ, target},
-                    new int[] {Process.myTid(), Process.myPid()});
+                    ints(GPU_MAX_FREQ, target),
+                    ints(Process.myTid(), Process.myPid()));
             // The perf-lock release API rejects handle 0, so only a positive
             // handle is a lock we can later drop.
             if (handle > 0) {
@@ -177,13 +185,22 @@ public final class GpuCapBridge {
         if (!sReleased && sHandle != 0 && sPerf != null) {
             try {
                 sPerf.perfLockRelease(sHandle,
-                        new int[] {Process.myTid(), Process.myPid()});
+                        ints(Process.myTid(), Process.myPid()));
             } catch (Throwable t) {
                 sPerf = null;
             }
         }
         sHandle = 0;
         sReleased = true;
+    }
+
+    /** The generated HIDL Java API uses ArrayList&lt;Integer&gt;, not int[]. */
+    private static ArrayList<Integer> ints(int... values) {
+        final ArrayList<Integer> list = new ArrayList<>(values.length);
+        for (int value : values) {
+            list.add(value);
+        }
+        return list;
     }
 
     private static IPerf service() {
@@ -206,6 +223,15 @@ public final class GpuCapBridge {
             return;
         }
         sLastApplied = mhz;
-        SystemProperties.set(PROP_APPLIED, Integer.toString(mhz));
+        final Context context = sContext;
+        if (context == null) {
+            return;
+        }
+        // priv_app is neverallowed to write property_service; the signature-
+        // protected receiver in the Parts system_app writes the property.
+        final Intent intent = new Intent(ACK_ACTION);
+        intent.setPackage("org.ashfall.parts");
+        intent.putExtra(ACK_EXTRA_MHZ, mhz);
+        context.sendBroadcast(intent);
     }
 }

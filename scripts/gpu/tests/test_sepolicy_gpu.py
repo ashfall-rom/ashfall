@@ -193,7 +193,6 @@ class GpuSepolicyTest(unittest.TestCase):
         self.assertIn(GPU_MAX_FREQ_OPCODE, bridge)
         self.assertIn("perfLockAcquire", bridge)
         self.assertIn('"ashfall.perf.gpu_apply_mhz"', bridge)
-        self.assertIn('"ashfall.perf.gpu_applied_mhz"', bridge)
         # Event-driven, with a long fallback: no 1 s idle timer.
         self.assertIn("addChangeCallback", bridge)
         self.assertIn("FALLBACK_MS", bridge)
@@ -224,7 +223,15 @@ class GpuSepolicyTest(unittest.TestCase):
         props = (SEPOLICY / "ashfall_props.te").read_text()
         self.assertIn("set_prop(ashfall_hwd, ashfall_perf_prop)", props)
         self.assertIn("get_prop(priv_app, ashfall_perf_prop)", props)
-        self.assertIn("set_prop(priv_app, ashfall_perf_prop)", props)
+        # priv_app is neverallowed to set properties; the helper broadcasts the
+        # ack to the Parts system_app, which writes the property.
+        self.assertNotIn("set_prop(priv_app, ashfall_perf_prop)", props)
+
+        ack = (APPS / "src/org/ashfall/parts/GpuCapAckReceiver.java").read_text()
+        self.assertIn("ashfall.perf.gpu_applied_mhz", ack)
+        self.assertIn("GPU_CAP_APPLIED", ack)
+        self.assertIn("GPU_CAP_APPLIED", bridge)
+        self.assertIn("sendBroadcast", bridge)
 
 
 if __name__ == "__main__":

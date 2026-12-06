@@ -234,7 +234,7 @@ through the vendor perf HAL (issue #120, §4.4):
 | `persist.ashfall.perf.gpu_max_mhz` | Parts app → `ashfall-hwd` | 305..1000, default 670; missing/invalid → 670 |
 | `persist.ashfall.perf.gpu_idle_ms` | Parts app → `ashfall-hwd` | KGSL idle timer: `0` = stock 80 ms, else 80..60000; default 0 (§4.3) |
 | `ashfall.perf.gpu_apply_mhz` | `ashfall-hwd` → `AshFallGpuCap` | resolved DT step; `-1` releases the perf lock (§4.4) |
-| `ashfall.perf.gpu_applied_mhz` | `AshFallGpuCap` → `ashfall-hwd` | perf HAL ack: applied MHz, `-1` while pending/failed |
+| `ashfall.perf.gpu_applied_mhz` | `AshFallParts` (system_app) → `ashfall-hwd` | perf HAL ack: applied MHz, `-1` while pending/failed; the helper broadcasts it to Parts, which writes the property |
 | `ashfall.status.perf.gpu_max_mhz` | `ashfall-hwd` → app | acknowledged cap in MHz; `-1` when unavailable/pending |
 | `ashfall.status.perf.gpu_oc` | `ashfall-hwd` → app | `1` = cap > 670, `0` = stock/≤670, `-1` = unavailable/pending |
 
@@ -389,11 +389,12 @@ app.  A privileged app without `sharedUserId=android.uid.system` runs in the
 | property | writer → reader | meaning |
 |---|---|---|
 | `ashfall.perf.gpu_apply_mhz` | `ashfall-hwd` → `AshFallGpuCap` | resolved DT step in MHz; `-1` releases the lock |
-| `ashfall.perf.gpu_applied_mhz` | `AshFallGpuCap` → `ashfall-hwd` | acknowledgement: applied MHz, `-1` while pending/failed |
+| `ashfall.perf.gpu_applied_mhz` | `AshFallParts` (system_app) → `ashfall-hwd` | acknowledgement: applied MHz, `-1` while pending/failed; the helper broadcasts it to Parts, which writes the property |
 
 `GpuCapBridge` calls `vendor.qti.hardware.perf@2.3`
-`IPerf::perfLockAcquire(0, 0, {0x42810000, mhz}, {tid, pid})` and writes the
-ack.  `0x42810000` is `GPU_MAX_FREQ` from
+`IPerf::perfLockAcquire(0, 0, {0x42810000, mhz}, {tid, pid})` and broadcasts
+the ack to the Parts system_app, which writes the property (`priv_app` is
+neverallowed to set properties).  `0x42810000` is `GPU_MAX_FREQ` from
 `vendor/qcom/opensource/power/performance.h` (opcode group `0xA`, minor
 `0x4`); the value is MHz, as in the stock `powerhint.xml` GPU locks.  It is
 the max-frequency resource (a ceiling, not a floor), so a PERFD-SERVER boost

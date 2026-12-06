@@ -3,6 +3,8 @@
     package="org.ashfall.gpucap">
 
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Signature permission defined by the Parts system_app (#120). -->
+    <uses-permission android:name="org.ashfall.parts.permission.GPU_CAP_ACK" />
 
     <application
         android:name=".GpuCapApp"

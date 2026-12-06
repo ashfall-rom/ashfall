@@ -40,6 +40,12 @@
     <uses-permission android:name="android.permission.SET_ORIENTATION" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_ROUTING" />
 
+    <!-- #120: the GPU-cap helper runs in priv_app and cannot write properties;
+         it broadcasts the ack here and this system_app writes it. -->
+    <permission
+        android:name="org.ashfall.parts.permission.GPU_CAP_ACK"
+        android:protectionLevel="signature" />
+
     <application
         android:name=".AshFallApp"
         android:allowBackup="false"
@@ -50,6 +56,15 @@
         android:persistent="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.AshFall.Settings">
+
+        <receiver
+            android:name=".GpuCapAckReceiver"
+            android:exported="true"
+            android:permission="org.ashfall.parts.permission.GPU_CAP_ACK">
+            <intent-filter>
+                <action android:name="org.ashfall.parts.action.GPU_CAP_APPLIED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Root entry on the Settings homepage.  Settings discovers it through
              TileUtils (system apps only) and renders it like a native row. -->
