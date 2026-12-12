@@ -43,3 +43,26 @@ on property:sys.boot_completed=1
     write /proc/sys/vm/max_map_count 1048576
     write /dev/cpuset/background/cpus 0-3
     write /dev/cpuset/system-background/cpus 0-3
+
+# Off-mode charging (charger) skips late-init/early-fs in AOSP init, so stock
+# init.target.rc's early mount_all never runs and firmware_mounts_complete is
+# never triggered (/dev/.booting stays present). Meanwhile vendor.modprobe
+# still probes qca6390 in early-init, times out waiting on firmware fallback,
+# hits an MHI failure, and panics the SoC into Qualcomm crash-dump mode.
+# Mount the early firmware partitions so ueventd resolves amss20.bin/bdwlan.elf,
+# and apply an idle power floor since ashfall-hwd (class core) does not run.
+on charger
+    mkdir /mnt/vendor/spunvm 0660 system system
+    mount_all /vendor/etc/fstab.qcom --early
+    trigger firmware_mounts_complete
+    write /sys/devices/system/cpu/cpufreq/policy0/scaling_governor schedutil
+    write /sys/devices/system/cpu/cpufreq/policy4/scaling_governor schedutil
+    write /sys/devices/system/cpu/cpufreq/policy7/scaling_governor schedutil
+    write /sys/devices/system/cpu/qcom_lpm/parameters/sleep_disabled N
+    write /sys/devices/system/cpu/qcom_lpm/cluster-pd/D0/disable 1
+    write /sys/devices/system/cpu/cpu4/core_ctl/min_cpus 2
+    write /sys/devices/system/cpu/cpu7/core_ctl/min_cpus 0
+    write /proc/sys/walt/sched_boost 0
+    write /proc/sys/kernel/sched_util_clamp_min_rt_default 0
+    write /sys/devices/platform/soc/1d84000.ufshc/spm_lvl 5
+    write /sys/devices/platform/soc/a800000.ssusb/mode none
