@@ -7,7 +7,8 @@ PRODUCT_COPY_FILES += \
 # Skip the stock HIDL wfdhdcp DRM/Crypto HAL when stopped because
 # wfdhdcphalservice crashes with SIGSYS under the GSI's bionic (issue #233).
 PRODUCT_SYSTEM_PROPERTIES += \
-    ro.config.disable_wfdhdcp=true
+    ro.config.disable_wfdhdcp=true \
+    ro.charger.enable_suspend=1
 
 # Memory management (lmkd) overrides for Android 17 on the 8 GB RP5.
 # Placed in PRODUCT_PRODUCT_PROPERTIES (/product/etc/build.prop) because init's
