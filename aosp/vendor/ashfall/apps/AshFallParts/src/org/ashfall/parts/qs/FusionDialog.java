@@ -446,7 +446,7 @@ public class FusionDialog extends Dialog {
 
         title.setText(pad.name);
         final String layoutLabel = FusionClient.modeName(getContext(), pad.layout);
-        summary.setText(getString(pad.pinned
+        summary.setText(getContext().getString(pad.pinned
                         ? R.string.fusion_qs_pad_slot_pinned_summary
                         : R.string.fusion_qs_pad_slot_summary,
                 pad.slot, layoutLabel));
@@ -504,8 +504,9 @@ public class FusionDialog extends Dialog {
             final String mode = (String) checked.getTag();
             hint.setVisibility(FusionClient.MODE_CUSTOM.equals(mode)
                     ? View.VISIBLE : View.GONE);
-            final String modeLabel = getString(FusionClient.MODE_LABELS[FusionClient.modeIndex(mode)]);
-            summary.setText(getString(pad.pinned
+            final String modeLabel = getContext().getString(
+                    FusionClient.MODE_LABELS[FusionClient.modeIndex(mode)]);
+            summary.setText(getContext().getString(pad.pinned
                             ? R.string.fusion_qs_pad_slot_pinned_summary
                             : R.string.fusion_qs_pad_slot_summary,
                     pad.slot, modeLabel));
