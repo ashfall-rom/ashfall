@@ -38,6 +38,7 @@ import androidx.preference.Preference;
 import androidx.preference.PreferenceCategory;
 import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceScreen;
+import androidx.preference.SwitchPreferenceCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -82,7 +83,9 @@ public class ControllerActivity extends PartsActivity {
 
         private Preference mCalibrationRow;
         private MainSwitchPreference mFusionSwitch;
+        private SwitchPreferenceCompat mSeparateBuiltin;
         private PreferenceCategory mFusionPads;
+        private Preference mClearSlots;
         private Preference mFusionState;
         private Preference mTriggerMode;
         private Preference mActionHomeShort;
@@ -92,6 +95,7 @@ public class ControllerActivity extends PartsActivity {
         private final Handler mHandler = new Handler(Looper.getMainLooper());
         private volatile boolean mResumed;
         private volatile boolean mFusionFetching;
+        private FusionClient.Status mLastStatus;
         /** The rendered pad list, so a tick never rebuilds an unchanged list. */
         private String mPadSignature = "";
 
@@ -222,6 +226,21 @@ public class ControllerActivity extends PartsActivity {
                     (preference, checked) -> setFusion(checked));
             fusion.addPreference(mFusionSwitch);
 
+            mSeparateBuiltin = new SwitchPreferenceCompat(requireContext());
+            mSeparateBuiltin.setKey("fusion_separate_builtin");
+            mSeparateBuiltin.setTitle(R.string.fusion_separate_title);
+            mSeparateBuiltin.setSummary(R.string.fusion_separate_summary);
+            mSeparateBuiltin.setIconSpaceReserved(false);
+            mSeparateBuiltin.setChecked(FusionClient.isSeparateBuiltin());
+            mSeparateBuiltin.setEnabled(FusionClient.isOn());
+            mSeparateBuiltin.setOnPreferenceChangeListener((preference, newValue) -> {
+                final boolean sep = Boolean.TRUE.equals(newValue);
+                FusionClient.setSeparateBuiltin(sep);
+                sendFusion("FUSION SEPARATE " + (sep ? "1" : "0"), 0);
+                return true;
+            });
+            fusion.addPreference(mSeparateBuiltin);
+
             mFusionPads = new PreferenceCategory(requireContext());
             mFusionPads.setTitle(R.string.fusion_pads_title);
             fusion.addPreference(mFusionPads);
@@ -235,6 +254,17 @@ public class ControllerActivity extends PartsActivity {
                 return true;
             });
             fusion.addPreference(rescan);
+
+            mClearSlots = new Preference(requireContext());
+            mClearSlots.setKey("fusion_clear_slots");
+            mClearSlots.setTitle(R.string.fusion_clear_slots_title);
+            mClearSlots.setIconSpaceReserved(false);
+            mClearSlots.setVisible(false);
+            mClearSlots.setOnPreferenceClickListener(preference -> {
+                sendFusion("FUSION CLEAR_SLOTS", R.string.fusion_clear_slots_done);
+                return true;
+            });
+            fusion.addPreference(mClearSlots);
 
             mFusionState = new Preference(requireContext());
             mFusionState.setKey("fusion_state");
@@ -293,6 +323,9 @@ public class ControllerActivity extends PartsActivity {
             // The property is the setting; FUSION ON/OFF applies it without
             // waiting for the daemon's next property read.
             FusionClient.setOn(on);
+            if (mSeparateBuiltin != null) {
+                mSeparateBuiltin.setEnabled(on);
+            }
             sendFusion(on ? "FUSION ON" : "FUSION OFF", 0);
             mFusionState.setSummary(FusionClient.stateText(requireContext(),
                     FusionClient.cache()));
@@ -304,6 +337,10 @@ public class ControllerActivity extends PartsActivity {
             }
             mFusionFetching = true;
             mFusionSwitch.setChecked(FusionClient.isOn());
+            if (mSeparateBuiltin != null) {
+                mSeparateBuiltin.setEnabled(FusionClient.isOn());
+                mSeparateBuiltin.setChecked(FusionClient.isSeparateBuiltin());
+            }
             new Thread(() -> {
                 final FusionClient.Status status = FusionClient.query();
                 mHandler.post(() -> {
@@ -311,7 +348,23 @@ public class ControllerActivity extends PartsActivity {
                     if (!mResumed || mFusionState == null) {
                         return;
                     }
+                    mLastStatus = status;
                     mFusionSwitch.setChecked(FusionClient.isOn());
+                    if (mSeparateBuiltin != null) {
+                        mSeparateBuiltin.setEnabled(FusionClient.isOn());
+                        mSeparateBuiltin.setChecked(FusionClient.isSeparateBuiltin());
+                    }
+                    if (mClearSlots != null) {
+                        final boolean showClear = FusionClient.isOn()
+                                && status != null && status.available
+                                && status.hasWarmIdleSlots();
+                        mClearSlots.setVisible(showClear);
+                        if (showClear) {
+                            mClearSlots.setSummary(getString(
+                                    R.string.fusion_clear_slots_summary,
+                                    status.warmIdleSlotsLabel()));
+                        }
+                    }
                     mFusionState.setSummary(FusionClient.stateText(requireContext(), status));
                     showPads(status);
                 });
@@ -330,11 +383,17 @@ public class ControllerActivity extends PartsActivity {
             final StringBuilder signature = new StringBuilder(available ? "ok" : "down");
             signature.append('|').append(fusionOn);
             if (available) {
-                signature.append('|').append(status.fusion);
+                signature.append('|').append(status.fusion)
+                        .append('|').append(status.separateBuiltin);
+                for (int s : status.slotStates) {
+                    signature.append(',').append(s);
+                }
             }
             for (FusionClient.Pad pad : pads) {
                 signature.append('|').append(pad.key).append(':')
-                        .append(pad.layout).append(':').append(pad.name);
+                        .append(pad.layout).append(':')
+                        .append(pad.slot).append(':').append(pad.pinned)
+                        .append(':').append(pad.remap).append(':').append(pad.name);
             }
             if (signature.toString().equals(mPadSignature)) {
                 return;
@@ -356,14 +415,60 @@ public class ControllerActivity extends PartsActivity {
                 row.setKey("fusion_pad_" + pad.key);
                 row.setTitle(pad.name);
                 row.setIcon(R.drawable.ic_gamepad);
-                row.setSummary(getString(R.string.fusion_pad_summary,
-                        FusionClient.modeName(requireContext(), pad.layout)));
+                final String modeName = FusionClient.modeName(requireContext(), pad.layout);
+                row.setSummary(getString(pad.pinned
+                                ? R.string.fusion_pad_slot_pinned_summary
+                                : R.string.fusion_pad_slot_summary,
+                        pad.slot, modeName));
                 row.setOnPreferenceClickListener(preference -> {
-                    showLayoutDialog(pad);
+                    showPadOptionsDialog(pad);
                     return true;
                 });
                 mFusionPads.addPreference(row);
             }
+        }
+
+        private void showPadOptionsDialog(FusionClient.Pad pad) {
+            final String slotLabel = pad.pinned
+                    ? "P" + pad.slot + " (" + getString(R.string.fusion_slot_title) + ")"
+                    : "P" + pad.slot + " (" + getString(R.string.fusion_slot_auto) + ")";
+            final String modeLabel = FusionClient.modeName(requireContext(), pad.layout);
+            final String[] items = {
+                    getString(R.string.fusion_slot_option, slotLabel),
+                    getString(R.string.fusion_layout_option, modeLabel),
+            };
+            new AlertDialog.Builder(requireContext())
+                    .setTitle(pad.name)
+                    .setItems(items, (d, which) -> {
+                        if (which == 0) {
+                            showSlotDialog(pad);
+                        } else {
+                            showLayoutDialog(pad);
+                        }
+                    })
+                    .setNegativeButton(R.string.cancel, null)
+                    .show();
+        }
+
+        private void showSlotDialog(FusionClient.Pad pad) {
+            final String[] labels = {
+                    getString(R.string.fusion_slot_auto),
+                    getString(R.string.fusion_slot_p1),
+                    getString(R.string.fusion_slot_p2),
+                    getString(R.string.fusion_slot_p3),
+                    getString(R.string.fusion_slot_p4),
+            };
+            final int checked = pad.pinned ? pad.slot : 0;
+            final AlertDialog dialog = new AlertDialog.Builder(requireContext())
+                    .setTitle(R.string.fusion_slot_title)
+                    .setSingleChoiceItems(labels, checked, (d, which) -> {
+                        d.dismiss();
+                        sendFusion("FUSION SLOT " + pad.key + " " + which,
+                                R.string.fusion_slot_saved);
+                    })
+                    .setNegativeButton(R.string.cancel, null)
+                    .create();
+            showClippedListDialog(dialog);
         }
 
         /** Default / Xbox / Nintendo / swap A-B / swap X-Y / Custom. */
@@ -406,7 +511,7 @@ public class ControllerActivity extends PartsActivity {
             final EditText input = new EditText(requireContext());
             input.setInputType(InputType.TYPE_CLASS_TEXT);
             input.setHint(R.string.fusion_remap_hint);
-            input.setText(FusionClient.remapFor(pad.key));
+            input.setText(FusionClient.remapFor(mLastStatus, pad.key));
             input.setSelection(input.getText().length());
 
             final FrameLayout container = new FrameLayout(requireContext());

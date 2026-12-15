@@ -60,5 +60,5 @@ bool input_mcu_wanted(void)
     if (input_screen_is_on())
         return true;
     return prop_get_int("ashfall.ui.dock_active", 0) == 1 &&
-           prop_get_int("persist.ashfall.dock.internal_gamepad", 0) == 1;
+           prop_get_int("persist.ashfall.dock.internal_gamepad", 1) != 0;
 }

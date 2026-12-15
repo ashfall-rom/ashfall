@@ -83,7 +83,9 @@ public class FusionTileService extends TileService {
         final boolean available = status != null && status.available;
 
         tile.setLabel(getString(R.string.tile_fusion));
-        tile.setSubtitle(subtitle(on, available, available ? status.pads.size() : 0));
+        final int pads = available ? status.pads.size() : 0;
+        final int players = available ? status.liveSlotCount() : 0;
+        tile.setSubtitle(subtitle(on, available, pads, players));
         // Active whenever fusion is on, even if the daemon is silent: an
         // unusable tile could not be tapped to open the dialog and turn it off
         // again.  The subtitle is what reports the missing daemon.
@@ -91,12 +93,15 @@ public class FusionTileService extends TileService {
         tile.updateTile();
     }
 
-    private String subtitle(boolean on, boolean available, int pads) {
+    private String subtitle(boolean on, boolean available, int pads, int players) {
         if (!on) {
             return getString(R.string.off);
         }
         if (!available) {
             return getString(R.string.fusion_tile_unavailable);
+        }
+        if (players > 1) {
+            return getString(R.string.fusion_tile_multi_pads, pads, players);
         }
         return pads < 2
                 ? getString(R.string.fusion_state_no_pad)

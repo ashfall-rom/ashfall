@@ -29,7 +29,9 @@ import java.io.OutputStream;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -55,6 +57,12 @@ public final class FusionClient implements Closeable {
     public static final String PROP_FUSION = "persist.ashfall.pad.fusion";
     public static final String PROP_LAYOUTS = "persist.ashfall.pad.layouts";
     public static final String PROP_REMAP = "persist.ashfall.pad.remap";
+    public static final String PROP_SEPARATE_BUILTIN = "persist.ashfall.pad.separate_builtin";
+
+    public static final int MAX_SLOTS = 4;
+    public static final int SLOT_OFF = 0;
+    public static final int SLOT_ACTIVE = 1;
+    public static final int SLOT_WARM = 2;
 
     public static final String MODE_DEFAULT = "DEFAULT";
     public static final String MODE_XBOX = "XBOX";
@@ -256,6 +264,14 @@ public final class FusionClient implements Closeable {
         Props.setInt(PROP_FUSION, on ? 1 : 0);
     }
 
+    public static boolean isSeparateBuiltin() {
+        return Props.getBoolean(PROP_SEPARATE_BUILTIN, false);
+    }
+
+    public static void setSeparateBuiltin(boolean separate) {
+        Props.setInt(PROP_SEPARATE_BUILTIN, separate ? 1 : 0);
+    }
+
     /** The persisted layout of one pad, {@link #MODE_DEFAULT} when unset. */
     public static String layoutFor(String key) {
         return sanitizeMode(valueFor(PROP_LAYOUTS, key));
@@ -268,6 +284,18 @@ public final class FusionClient implements Closeable {
     /** The persisted custom map of one pad, empty when unset. */
     public static String remapFor(String key) {
         return sanitizeMap(valueFor(PROP_REMAP, key));
+    }
+
+    /** Custom map preferring the daemon's live status (not capped at 92 bytes). */
+    public static String remapFor(Status status, String key) {
+        if (status != null) {
+            for (Pad pad : status.pads) {
+                if (pad.key.equals(key) && pad.remap != null && !pad.remap.isEmpty()) {
+                    return pad.remap;
+                }
+            }
+        }
+        return remapFor(key);
     }
 
     /** Stores the map; {@code null} or an empty map removes the entry. */
@@ -326,6 +354,11 @@ public final class FusionClient implements Closeable {
         }
         if (!available) {
             return context.getString(R.string.fusion_state_unavailable);
+        }
+        final int players = status.liveSlotCount();
+        if (players > 1) {
+            return context.getString(R.string.fusion_state_multi_pads,
+                    status.pads.size(), players);
         }
         return status.pads.size() >= 2
                 ? context.getString(R.string.fusion_state_pads, status.pads.size())
@@ -414,10 +447,26 @@ public final class FusionClient implements Closeable {
             }
             out.append(key).append('=').append(value);
         }
-        Props.set(property, out.toString());
+        // Respect Android's 92-byte system property limit; the daemon persists
+        // full multi-pad config in /data/misc/ashfall/fusion.conf.
+        if (out.length() <= 91) {
+            Props.set(property, out.toString());
+        }
     }
 
     // ---- reply model ---------------------------------------------------------
+
+    private static final class PadMeta {
+        final int slot;
+        final boolean pinned;
+        final String remap;
+
+        PadMeta(int slot, boolean pinned, String remap) {
+            this.slot = slot;
+            this.pinned = pinned;
+            this.remap = remap;
+        }
+    }
 
     /** One pad from a {@code FUSION STATUS} reply. */
     public static final class Pad {
@@ -425,15 +474,22 @@ public final class FusionClient implements Closeable {
         public final String layout;
         public final long seenMs;
         public final String name;
+        public final int slot;
+        public final boolean pinned;
+        public final String remap;
 
-        Pad(String key, String layout, long seenMs, String name) {
+        Pad(String key, String layout, long seenMs, String name,
+                int slot, boolean pinned, String remap) {
             this.key = key;
             this.layout = layout;
             this.seenMs = seenMs;
             this.name = name;
+            this.slot = slot;
+            this.pinned = pinned;
+            this.remap = remap != null ? remap : "";
         }
 
-        static Pad parse(String line) {
+        static Pad parse(String line, Map<String, PadMeta> metaMap) {
             final String[] parts = line.split("\\s+", 5);
             if (parts.length < 4 || !"PAD".equals(parts[0]) || parts[1].isEmpty()) {
                 return null;
@@ -444,8 +500,13 @@ public final class FusionClient implements Closeable {
             } catch (NumberFormatException ignored) {
                 // A missing last-seen is not worth dropping the pad for.
             }
+            final PadMeta meta = metaMap != null ? metaMap.get(parts[1]) : null;
+            final int slot = meta != null ? meta.slot : 1;
+            final boolean pinned = meta != null && meta.pinned;
+            final String remap = meta != null ? meta.remap : "";
             return new Pad(parts[1], sanitizeMode(parts[2]), seen,
-                    parts.length > 4 ? parts[4].trim() : parts[1]);
+                    parts.length > 4 ? parts[4].trim() : parts[1],
+                    slot, pinned, remap);
         }
     }
 
@@ -453,19 +514,57 @@ public final class FusionClient implements Closeable {
     public static final class Status {
         public final boolean available;
         public final boolean fusion;
+        public final boolean separateBuiltin;
         public final int count;
+        public final int[] slotStates;
         public final List<Pad> pads;
 
-        private Status(boolean available, boolean fusion, int count, List<Pad> pads) {
+        private Status(boolean available, boolean fusion, boolean separateBuiltin,
+                int count, int[] slotStates, List<Pad> pads) {
             this.available = available;
             this.fusion = fusion;
+            this.separateBuiltin = separateBuiltin;
             this.count = count;
+            this.slotStates = slotStates;
             this.pads = pads;
         }
 
+        public int liveSlotCount() {
+            int active = 0;
+            for (int s : slotStates) {
+                if (s == SLOT_ACTIVE) {
+                    active++;
+                }
+            }
+            return active;
+        }
+
+        public boolean hasWarmIdleSlots() {
+            for (int i = 1; i < slotStates.length; i++) {
+                if (slotStates[i] == SLOT_WARM) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public String warmIdleSlotsLabel() {
+            final StringBuilder sb = new StringBuilder();
+            for (int i = 1; i < slotStates.length; i++) {
+                if (slotStates[i] == SLOT_WARM) {
+                    if (sb.length() > 0) {
+                        sb.append(", ");
+                    }
+                    sb.append('P').append(i + 1);
+                }
+            }
+            return sb.toString();
+        }
+
         /**
-         * {@code OK FUSION <0|1> PADS <n>} followed by {@code PAD <key>
-         * <LAYOUT> <seen_ms> <name...>}; {@code null} for anything else.
+         * {@code OK FUSION <0|1> PADS <n>} followed by optional {@code MODE},
+         * {@code SLOT}, {@code PADMETA} lines and {@code PAD <key> <LAYOUT>
+         * <seen_ms> <name...>}; {@code null} for anything else.
          */
         public static Status parse(List<String> lines) {
             if (lines == null || lines.isEmpty()) {
@@ -493,14 +592,52 @@ public final class FusionClient implements Closeable {
             if (count < 0) {
                 return null;
             }
+            boolean separate = false;
+            final int[] slots = new int[MAX_SLOTS];
+            slots[0] = fusion ? SLOT_ACTIVE : SLOT_OFF;
+            final Map<String, PadMeta> metaMap = new HashMap<>();
+            for (int i = 1; i < lines.size(); i++) {
+                final String[] tok = lines.get(i).split("\\s+");
+                if (tok.length == 3 && "MODE".equals(tok[0]) && "SEPARATE".equals(tok[1])) {
+                    separate = "1".equals(tok[2]);
+                } else if (tok.length == 3 && "SLOT".equals(tok[0])) {
+                    try {
+                        final int num = Integer.parseInt(tok[1]);
+                        if (num >= 1 && num <= MAX_SLOTS) {
+                            if ("ACTIVE".equals(tok[2])) {
+                                slots[num - 1] = SLOT_ACTIVE;
+                            } else if ("WARM".equals(tok[2])) {
+                                slots[num - 1] = SLOT_WARM;
+                            } else {
+                                slots[num - 1] = SLOT_OFF;
+                            }
+                        }
+                    } catch (NumberFormatException ignored) {
+                        // Ignore malformed slot line.
+                    }
+                } else if (tok.length >= 4 && "PADMETA".equals(tok[0])) {
+                    try {
+                        int slotNum = Integer.parseInt(tok[2]);
+                        if (slotNum < 1 || slotNum > MAX_SLOTS) {
+                            slotNum = 1;
+                        }
+                        final boolean pinned = "1".equals(tok[3]);
+                        final String remap = (tok.length >= 5 && !"-".equals(tok[4]))
+                                ? sanitizeMap(tok[4]) : "";
+                        metaMap.put(tok[1], new PadMeta(slotNum, pinned, remap));
+                    } catch (NumberFormatException ignored) {
+                        // Ignore malformed metadata.
+                    }
+                }
+            }
             final List<Pad> pads = new ArrayList<>();
             for (int i = 1; i < lines.size(); i++) {
-                final Pad pad = Pad.parse(lines.get(i));
+                final Pad pad = Pad.parse(lines.get(i), metaMap);
                 if (pad != null) {
                     pads.add(pad);
                 }
             }
-            return new Status(true, fusion, count, pads);
+            return new Status(true, fusion, separate, count, slots, pads);
         }
     }
 }

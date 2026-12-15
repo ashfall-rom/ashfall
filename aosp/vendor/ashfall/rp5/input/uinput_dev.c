@@ -124,6 +124,11 @@ static int build(const struct uinput_dev_ops *ops,
     for (int i = 0; i < spec->prop_count; i++)
         set_bit(ops, fd, UI_SET_PROPBIT, spec->props[i]);
 
+#ifdef UI_SET_PHYS
+    if (spec->phys && spec->phys[0])
+        call_ptr(ops, fd, UI_SET_PHYS, spec->phys);
+#endif
+
 #ifdef UI_DEV_SETUP
     {
         struct uinput_setup setup;

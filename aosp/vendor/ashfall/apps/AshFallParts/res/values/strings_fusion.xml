@@ -21,12 +21,32 @@
 
     <string name="fusion_category_title">Fusion</string>
     <string name="fusion_switch_title">Fusion controller</string>
-    <string name="fusion_switch_summary">Combine every pad into one standard controller</string>
+    <string name="fusion_switch_summary">Combine pads into standard Xbox-layout player slots (P1–P4)</string>
+    <string name="fusion_separate_title">Separate built-in controller</string>
+    <string name="fusion_separate_summary">Keep RP5 controls on P1 and start external pads on P2</string>
 
     <string name="fusion_pads_title">Connected pads</string>
     <string name="fusion_pads_none">No pad found. Connect a pad and rescan.</string>
     <string name="fusion_pads_fusion_off">Fusion is off. Turn it on to merge your pads.</string>
     <string name="fusion_pad_summary">Layout: %1$s</string>
+    <string name="fusion_pad_slot_summary">P%1$d · Layout: %2$s</string>
+    <string name="fusion_pad_slot_pinned_summary">P%1$d (pinned) · Layout: %2$s</string>
+    <string name="fusion_qs_pad_slot_summary">P%1$d · %2$s</string>
+    <string name="fusion_qs_pad_slot_pinned_summary">P%1$d (pinned) · %2$s</string>
+
+    <string name="fusion_slot_title">Player slot</string>
+    <string name="fusion_slot_auto">Auto</string>
+    <string name="fusion_slot_p1">P1</string>
+    <string name="fusion_slot_p2">P2</string>
+    <string name="fusion_slot_p3">P3</string>
+    <string name="fusion_slot_p4">P4</string>
+    <string name="fusion_slot_saved">Player slot updated</string>
+    <string name="fusion_slot_option">Player slot: %1$s</string>
+    <string name="fusion_layout_option">Button layout: %1$s</string>
+
+    <string name="fusion_clear_slots_title">Clear idle slots</string>
+    <string name="fusion_clear_slots_summary">Remove inactive virtual controllers (%1$s)</string>
+    <string name="fusion_clear_slots_done">Idle player slots cleared</string>
 
     <string name="fusion_layout_saved">Layout saved</string>
     <string name="fusion_layout_default">Default</string>
@@ -49,16 +69,18 @@
 
     <string name="fusion_state_title">State</string>
     <string name="fusion_state_pads">%1$d pads · Fusion</string>
+    <string name="fusion_state_multi_pads">%1$d pads · %2$d players · Fusion</string>
     <string name="fusion_state_no_pad">no external pad</string>
     <string name="fusion_state_off">Fusion off</string>
     <string name="fusion_state_unavailable">Unavailable</string>
 
-    <string name="fusion_footer">Pads are merged into one controller.</string>
+    <string name="fusion_footer">Pads are normalized into Xbox-layout player slots (P1–P4).</string>
 
     <!-- Fusion Quick Settings tile and dialog. -->
     <string name="fusion_dialog_title">Fusion</string>
     <string name="fusion_dialog_more">More settings</string>
     <string name="fusion_tile_pads">%1$d pads</string>
+    <string name="fusion_tile_multi_pads">%1$d pads · %2$dP</string>
     <string name="fusion_tile_unavailable">unavailable</string>
     <string name="fusion_qs_custom_hint">Custom mapping is edited on the Controller page.</string>
 

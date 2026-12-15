@@ -1,6 +1,6 @@
 /*
- * AshFall RP5 input: GamepadFusion (#138) - registry state, merge/remap rules,
- * settings parsing and status text.
+ * AshFall RP5 input: GamepadFusion (#138, #299) - pad/slot registry state,
+ * merge/remap rules, config/property parsing and status text.
  *
  * Kept free of /dev/input, /dev/uinput and sysfs so the host tests can drive
  * every rule with a fake sink (tests/test_input.c).
@@ -11,12 +11,15 @@
 #include "plat.h"
 #include "uinput_dev.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/inotify.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <linux/input.h>
 
@@ -24,11 +27,7 @@ const uint16_t fusion_axis_codes[FUSION_AXIS_COUNT] = {
     ABS_Z, ABS_RZ, ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_HAT0X, ABS_HAT0Y,
 };
 
-/* Keys the fusion uinput device advertises.  The MCU set plus what external
- * Xbox/PlayStation-style pads and the Android key handler need.  A pad code
- * outside this list is dropped (and logged once by the daemon): the device
- * capabilities cannot grow without recreating the uinput node, which would
- * make every app see a new controller. */
+/* Keys the fusion uinput device advertises. */
 const uint16_t fusion_key_caps[] = {
     BTN_TL,       BTN_TR,       BTN_TL2,      BTN_TR2,
     BTN_SELECT,   BTN_START,    BTN_THUMBL,   BTN_THUMBR,
@@ -40,6 +39,34 @@ const uint16_t fusion_key_caps[] = {
 };
 const int fusion_key_cap_count = (int)(sizeof(fusion_key_caps) /
                                        sizeof(fusion_key_caps[0]));
+
+const char *fusion_slot_name(int slot)
+{
+    static const char *const names[FUSION_MAX_SLOTS] = {
+        FUSION_NAME_ON,
+        "AshFall Fusion Controller P2",
+        "AshFall Fusion Controller P3",
+        "AshFall Fusion Controller P4",
+    };
+
+    if (slot < 0 || slot >= FUSION_MAX_SLOTS)
+        return FUSION_NAME_ON;
+    return names[slot];
+}
+
+const char *fusion_slot_phys(int slot)
+{
+    static const char *const phys[FUSION_MAX_SLOTS] = {
+        "ashfall/fusion/p1",
+        "ashfall/fusion/p2",
+        "ashfall/fusion/p3",
+        "ashfall/fusion/p4",
+    };
+
+    if (slot < 0 || slot >= FUSION_MAX_SLOTS)
+        return phys[0];
+    return phys[slot];
+}
 
 /* --- small helpers -------------------------------------------------------- */
 
@@ -129,14 +156,61 @@ const char *fusion_connection_name(enum fusion_connection connection)
     return "usb";
 }
 
+static bool uniq_is_meaningful(const char *uniq)
+{
+    bool has_nonzero = false;
+
+    if (!uniq)
+        return false;
+    for (const char *p = uniq; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+
+        if (c <= ' ' || c == ':' || c == '-' || c == '.' || c == '0')
+            continue;
+        has_nonzero = true;
+        break;
+    }
+    return has_nonzero;
+}
+
+static uint32_t fnv1a_uniq(const char *uniq)
+{
+    uint32_t h = 2166136261u;
+    const char *start = uniq;
+    const char *end;
+
+    while (*start && isspace((unsigned char)*start))
+        start++;
+    end = start + strlen(start);
+    while (end > start && isspace((unsigned char)end[-1]))
+        end--;
+    for (const char *p = start; p < end; p++) {
+        h ^= (uint8_t)tolower((unsigned char)*p);
+        h *= 16777619u;
+    }
+    return h;
+}
+
+void fusion_key_format_uniq(uint16_t vendor, uint16_t product,
+                            enum fusion_connection connection,
+                            const char *uniq, char *buf, size_t len)
+{
+    if (!buf || len == 0)
+        return;
+    if (uniq_is_meaningful(uniq)) {
+        snprintf(buf, len, "%04x:%04x:%s:%08x", vendor, product,
+                 fusion_connection_name(connection), fnv1a_uniq(uniq));
+    } else {
+        snprintf(buf, len, "%04x:%04x:%s", vendor, product,
+                 fusion_connection_name(connection));
+    }
+}
+
 void fusion_key_format(uint16_t vendor, uint16_t product,
                        enum fusion_connection connection, char *buf,
                        size_t len)
 {
-    if (!buf || len == 0)
-        return;
-    snprintf(buf, len, "%04x:%04x:%s", vendor, product,
-             fusion_connection_name(connection));
+    fusion_key_format_uniq(vendor, product, connection, NULL, buf, len);
 }
 
 uint16_t fusion_pad_layout_code(enum fusion_connection connection,
@@ -191,7 +265,7 @@ bool fusion_classify(const uint8_t *keybits, size_t keybits_len,
                      const uint8_t *props, size_t props_len)
 {
     (void)props;
-    (void)props_len; /* the stock rule never needs the properties */
+    (void)props_len;
     if (!keybits || !absbits)
         return false;
     if (!has_gamepad_button(keybits, keybits_len))
@@ -209,8 +283,6 @@ bool fusion_is_motion_only(const uint8_t *keybits, size_t keybits_len,
                            const uint8_t *absbits, size_t absbits_len,
                            const uint8_t *props, size_t props_len)
 {
-    /* A node that also carries a gamepad button is a gamepad, even when it
-     * exposes motion on the same node (documented limitation, issue #138). */
     if (has_gamepad_button(keybits, keybits_len))
         return false;
     if ((size_t)(INPUT_PROP_ACCELEROMETER / 8) < props_len &&
@@ -231,7 +303,6 @@ bool fusion_is_self(uint16_t vendor, uint16_t product, const char *name)
 
     if (!ids)
         return false;
-    /* A real Xbox pad is 045e:028e too; only our own name makes it ours. */
     if (!name || !name[0])
         return true;
     return strncmp(name, "AshFall ", 8) == 0;
@@ -249,23 +320,18 @@ bool fusion_node_mergeable(const struct fusion_node *node, char *key,
     if (node->motion_only || !node->gamepad)
         return false;
     if (key && key_len > 0)
-        fusion_key_format(node->vendor, node->product, node->connection, key,
-                          key_len);
+        fusion_key_format_uniq(node->vendor, node->product, node->connection,
+                               node->uniq, key, key_len);
     return true;
 }
 
 bool fusion_hotplug_scan(unsigned int mask, const char *name)
 {
-    /*
-     * The watch is on /dev/input, so a create/delete/move/attrib means "look
-     * again".  A queue overflow must rescan too, otherwise a pad that
-     * appeared while the queue was full is only found by the periodic scan.
-     */
     if (!(mask & (IN_CREATE | IN_DELETE | IN_ATTRIB | IN_MOVED_FROM |
                   IN_MOVED_TO | IN_Q_OVERFLOW)))
         return false;
     if (!name || !name[0])
-        return true; /* the directory itself changed */
+        return true;
     return strncmp(name, "event", 5) == 0;
 }
 
@@ -292,17 +358,6 @@ void fusion_axis_sources(const struct fusion_absinfo *info,
     if (info[ABS_HAT0Y].present)
         out[FUSION_AXIS_HATY] = ABS_HAT0Y;
 
-    /*
-     * Axis classification, written fresh for external pads (the MCU path has
-     * calibration instead).  Two conventions exist in the wild:
-     *   - Android/VirtualGamepad: triggers on ABS_BRAKE/ABS_GAS, right stick on
-     *     ABS_Z/ABS_RZ;
-     *   - HID Xbox: triggers on ABS_Z/ABS_RZ as 0..255, right stick on
-     *     ABS_RX/ABS_RY.
-     * ABS_BRAKE/ABS_GAS always win, and a small unipolar ABS_Z/ABS_RZ range
-     * means triggers.  Anything else keeps the right stick on ABS_Z/ABS_RZ,
-     * which is what stops a resting trigger from pinning a stick axis.
-     */
     trigger_brake = info[ABS_BRAKE].present;
     trigger_gas = info[ABS_GAS].present;
     z_is_trigger = false;
@@ -346,7 +401,7 @@ static bool parse_code(const char *text, size_t len, uint16_t *out)
     memcpy(buf, text, len);
     buf[len] = '\0';
     errno = 0;
-    value = strtol(buf, &end, 0); /* decimal (304) and 0x hex both accepted */
+    value = strtol(buf, &end, 0);
     if (errno != 0 || end == buf || (end && *end != '\0'))
         return false;
     if (value <= 0 || value > KEY_MAX)
@@ -410,7 +465,6 @@ void fusion_format_remap_list(const struct fusion_remap *map, int count,
     }
 }
 
-/* Split a "key=<value>" entry.  Returns false for anything malformed. */
 static bool split_entry(const char *text, size_t len, char *key, size_t key_len,
                         const char **value, size_t *value_len)
 {
@@ -428,14 +482,13 @@ static bool split_entry(const char *text, size_t len, char *key, size_t key_len,
         unsigned char c = (unsigned char)key[i];
 
         if (c <= ' ' || c == ';' || c == '=')
-            return false; /* keys are space-free by contract (§9.8) */
+            return false;
     }
     *value = eq + 1;
     *value_len = len - klen - 1;
     return true;
 }
 
-/* Walk a ';'-separated property list. */
 static int walk_entries(const char *text, void *ctx,
                         bool (*visit)(void *ctx, const char *key,
                                       const char *value, size_t value_len))
@@ -524,7 +577,7 @@ static bool visit_remap(void *ctx, const char *key, const char *value,
     text[value_len] = '\0';
     count = fusion_parse_remap_list(text, map, FUSION_MAX_REMAP);
     if (count <= 0)
-        return false; /* do not burn a slot (or hide the next entry) */
+        return false;
     entry = &state->out[state->count++];
     memset(entry, 0, sizeof(*entry));
     snprintf(entry->key, sizeof(entry->key), "%s", key);
@@ -545,20 +598,35 @@ int fusion_parse_remap(const char *text, struct fusion_pad_config *out, int max)
     return walk_entries(text, &state, visit_remap);
 }
 
-/* --- settings ------------------------------------------------------------- */
+/* --- settings & persistent config ----------------------------------------- */
 
 void fusion_defaults(struct fusion_state *fs)
 {
     if (!fs)
         return;
     memset(fs, 0, sizeof(*fs));
-    for (int i = 0; i < FUSION_AXIS_COUNT; i++)
-        fs->reported_abs[i] = INT_MIN;
-    fs->enabled = false; /* off by default (docs/phase6.md §9.7) */
+    for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
+        for (int i = 0; i < FUSION_AXIS_COUNT; i++)
+            fs->slots[s].reported_abs[i] = INT_MIN;
+    }
+    fs->enabled = false;
+    fs->separate_builtin = false;
 }
 
 static struct fusion_pad_config *config_find(struct fusion_state *fs,
                                              const char *key)
+{
+    if (!fs || !key)
+        return NULL;
+    for (int i = 0; i < fs->config_count; i++) {
+        if (!strcmp(fs->configs[i].key, key))
+            return &fs->configs[i];
+    }
+    return NULL;
+}
+
+static const struct fusion_pad_config *config_find_const(
+    const struct fusion_state *fs, const char *key)
 {
     if (!fs || !key)
         return NULL;
@@ -576,13 +644,52 @@ static struct fusion_pad_config *config_create(struct fusion_state *fs,
 
     if (config)
         return config;
-    if (fs->config_count >= FUSION_MAX_PADS || strlen(key) >= FUSION_KEY_MAX)
+    if (fs->config_count >= FUSION_MAX_CONFIGS || strlen(key) >= FUSION_KEY_MAX)
         return NULL;
     config = &fs->configs[fs->config_count++];
     memset(config, 0, sizeof(*config));
     snprintf(config->key, sizeof(config->key), "%s", key);
     config->layout = FUSION_LAYOUT_DEFAULT;
+    config->pinned_slot = FUSION_SLOT_AUTO;
     return config;
+}
+
+/* Extract the legacy "vendor:product:conn" prefix from "vendor:product:conn:uniq~N". */
+static void base_key_of(const char *key, char *out, size_t len)
+{
+    int colons = 0;
+    size_t i = 0;
+
+    if (!out || len == 0)
+        return;
+    out[0] = '\0';
+    if (!key)
+        return;
+    for (; key[i] && i + 1 < len; i++) {
+        if (key[i] == '~')
+            break;
+        if (key[i] == ':') {
+            colons++;
+            if (colons >= 3)
+                break;
+        }
+        out[i] = key[i];
+    }
+    out[i] = '\0';
+}
+
+static struct fusion_pad_config *config_find_for_pad(struct fusion_state *fs,
+                                                     const char *key)
+{
+    struct fusion_pad_config *config = config_find(fs, key);
+    char base[FUSION_KEY_MAX];
+
+    if (config)
+        return config;
+    base_key_of(key, base, sizeof(base));
+    if (base[0] && strcmp(base, key) != 0)
+        return config_find(fs, base);
+    return NULL;
 }
 
 static void apply_config(struct fusion_state *fs)
@@ -593,7 +700,7 @@ static void apply_config(struct fusion_state *fs)
 
         if (!pad->present)
             continue;
-        config = config_find(fs, pad->key);
+        config = config_find_for_pad(fs, pad->key);
         pad->layout = config ? config->layout : FUSION_LAYOUT_DEFAULT;
         pad->map_count = config ? config->map_count : 0;
         if (config)
@@ -601,31 +708,140 @@ static void apply_config(struct fusion_state *fs)
     }
 }
 
-/* One pad has one config: a layout entry and a remap entry for the same key
- * are merged, never kept as two entries. */
 static void config_merge(struct fusion_state *fs,
                          const struct fusion_pad_config *parsed)
 {
     struct fusion_pad_config *config = config_find(fs, parsed->key);
 
     if (config) {
-        config->layout = parsed->layout != FUSION_LAYOUT_DEFAULT
-                             ? parsed->layout
-                             : config->layout;
+        if (parsed->layout != FUSION_LAYOUT_DEFAULT)
+            config->layout = parsed->layout;
         if (parsed->map_count > 0) {
             config->map_count = parsed->map_count;
             memcpy(config->map, parsed->map, sizeof(config->map));
         }
+        if (parsed->pinned_slot != FUSION_SLOT_AUTO)
+            config->pinned_slot = parsed->pinned_slot;
         return;
     }
-    if (fs->config_count >= FUSION_MAX_PADS)
+    if (fs->config_count >= FUSION_MAX_CONFIGS)
         return;
     fs->configs[fs->config_count++] = *parsed;
+}
+
+const char *fusion_config_path(void)
+{
+#ifdef ASHFALL_HOST
+    static char path[4096];
+    const char *dir = getenv("ASHFALL_CAL_DIR");
+
+    if (!dir || !dir[0])
+        return NULL;
+    snprintf(path, sizeof(path), "%s/fusion.conf", dir);
+    return path;
+#else
+    return FUSION_CONFIG_PATH;
+#endif
+}
+
+bool fusion_config_load(struct fusion_state *fs)
+{
+    const char *path = fusion_config_path();
+    FILE *file;
+    char line[1024];
+
+    if (!fs || !path)
+        return false;
+    file = fopen(path, "r");
+    if (!file)
+        return false;
+    while (fgets(line, sizeof(line), file)) {
+        char *tokens[6];
+        int n = 0;
+        char *save = NULL;
+
+        for (char *tok = strtok_r(line, " \t\r\n", &save); tok && n < 6;
+             tok = strtok_r(NULL, " \t\r\n", &save)) {
+            tokens[n++] = tok;
+        }
+        if (n == 0 || tokens[0][0] == '#')
+            continue;
+        if (!strcmp(tokens[0], "pad") && n >= 4) {
+            struct fusion_pad_config entry;
+            enum fusion_layout layout;
+            long slot_pin;
+            char *end = NULL;
+
+            if (strlen(tokens[1]) >= FUSION_KEY_MAX)
+                continue;
+            if (!fusion_layout_parse(tokens[2], &layout))
+                continue;
+            slot_pin = strtol(tokens[3], &end, 10);
+            if (end == tokens[3] || (end && *end != '\0') ||
+                slot_pin < 0 || slot_pin > FUSION_MAX_SLOTS)
+                continue;
+            memset(&entry, 0, sizeof(entry));
+            snprintf(entry.key, sizeof(entry.key), "%s", tokens[1]);
+            entry.layout = layout;
+            entry.pinned_slot = (int)slot_pin;
+            if (n >= 5 && strcmp(tokens[4], "-") != 0)
+                entry.map_count = fusion_parse_remap_list(tokens[4], entry.map,
+                                                          FUSION_MAX_REMAP);
+            config_merge(fs, &entry);
+        }
+    }
+    fclose(file);
+    fs->config_file_loaded = true;
+    apply_config(fs);
+    return true;
+}
+
+bool fusion_config_save(const struct fusion_state *fs)
+{
+    const char *path = fusion_config_path();
+    char tmp[4112];
+    FILE *file;
+
+    if (!fs || !path || strlen(path) + 5 >= sizeof(tmp))
+        return false;
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    file = fopen(tmp, "w");
+    if (!file)
+        return false;
+    fprintf(file, "# AshFall GamepadFusion config\n");
+    for (int i = 0; i < fs->config_count; i++) {
+        const struct fusion_pad_config *c = &fs->configs[i];
+        char mapbuf[512];
+
+        if (c->layout == FUSION_LAYOUT_DEFAULT && c->map_count <= 0 &&
+            c->pinned_slot == FUSION_SLOT_AUTO)
+            continue;
+        if (c->map_count > 0)
+            fusion_format_remap_list(c->map, c->map_count, mapbuf, sizeof(mapbuf));
+        else
+            snprintf(mapbuf, sizeof(mapbuf), "-");
+        fprintf(file, "pad %s %s %d %s\n", c->key,
+                fusion_layout_name(c->layout), c->pinned_slot,
+                mapbuf[0] ? mapbuf : "-");
+    }
+    if (fflush(file) != 0) {
+        fclose(file);
+        unlink(tmp);
+        return false;
+    }
+    fclose(file);
+    if (rename(tmp, path) != 0) {
+        unlink(tmp);
+        return false;
+    }
+    chmod(path, 0600);
+    return true;
 }
 
 void fusion_settings_read(struct fusion_state *fs)
 {
     char enabled[8];
+    char separate[8];
     char layouts[512];
     char remap[512];
     struct fusion_pad_config parsed[FUSION_MAX_PADS];
@@ -642,15 +858,32 @@ void fusion_settings_read(struct fusion_state *fs)
         fs->enabled = !strcmp(enabled, "1");
     }
 
+    separate[0] = '\0';
+    prop_get_str(PROP_FUSION_SEPARATE, separate, sizeof(separate));
+    if (strcmp(separate, fs->separate_text) != 0) {
+        bool sep = !strcmp(separate, "1");
+
+        snprintf(fs->separate_text, sizeof(fs->separate_text), "%s", separate);
+        fusion_set_separate_builtin(fs, sep);
+    }
+
     layouts[0] = '\0';
     remap[0] = '\0';
     prop_get_str(PROP_FUSION_LAYOUTS, layouts, sizeof(layouts));
     prop_get_str(PROP_FUSION_REMAP, remap, sizeof(remap));
+    if (!fs->prop_sync_done && fs->config_file_loaded) {
+        snprintf(fs->layouts_text, sizeof(fs->layouts_text), "%s", layouts);
+        snprintf(fs->remap_text, sizeof(fs->remap_text), "%s", remap);
+        fs->prop_sync_done = true;
+        return;
+    }
+    fs->prop_sync_done = true;
     if (strcmp(layouts, fs->layouts_text) != 0 ||
         strcmp(remap, fs->remap_text) != 0) {
         snprintf(fs->layouts_text, sizeof(fs->layouts_text), "%s", layouts);
         snprintf(fs->remap_text, sizeof(fs->remap_text), "%s", remap);
-        fs->config_count = 0;
+        if (!fs->config_file_loaded)
+            fs->config_count = 0;
         memset(parsed, 0, sizeof(parsed));
         count = fusion_parse_layouts(layouts, parsed, FUSION_MAX_PADS);
         for (int i = 0; i < count; i++)
@@ -710,17 +943,6 @@ void fusion_format_settings(const struct fusion_state *fs, char *layouts,
         used += (size_t)n;
         first = false;
     }
-
-    /* Property values are capped at 92 bytes: say so when the app would have
-     * to drop an entry. */
-    if (strlen(layouts) >= 92)
-        ah_logf(AH_LOG_WARN,
-                "%s would be %zu bytes (limit 92); shorten the per-pad layouts",
-                PROP_FUSION_LAYOUTS, strlen(layouts));
-    if (strlen(remap) >= 92)
-        ah_logf(AH_LOG_WARN,
-                "%s would be %zu bytes (limit 92); shorten the per-pad remaps",
-                PROP_FUSION_REMAP, strlen(remap));
 }
 
 bool fusion_set_layout(struct fusion_state *fs, const char *key,
@@ -765,8 +987,6 @@ static bool axis_is_trigger(int slot)
     return slot == FUSION_AXIS_L2 || slot == FUSION_AXIS_R2;
 }
 
-/* The range the fusion uinput device advertises for a slot: same helper the
- * device construction uses, so a pad is rescaled to exactly what we report. */
 static void axis_target_range(int slot, int *minimum, int *maximum)
 {
     if (axis_is_trigger(slot)) {
@@ -800,8 +1020,6 @@ static int scale_linear(int value, int src_min, int src_max, int dst_min,
     return (int)out;
 }
 
-/* Sticks and hats have their rest position in the middle of the source range,
- * which is not the middle of the destination for an asymmetric pad. */
 static int scale_centred(int value, int src_min, int src_max, int dst_min,
                          int dst_max)
 {
@@ -867,6 +1085,296 @@ int32_t fusion_pad_rescale(const struct fusion_absinfo *src, int slot,
     return scaled;
 }
 
+/* --- slot assignment helpers (#299) --------------------------------------- */
+
+int fusion_slot_pad_count(const struct fusion_state *fs, int slot,
+                          bool external_only)
+{
+    int count = 0;
+
+    if (!fs || slot < 0 || slot >= FUSION_MAX_SLOTS)
+        return 0;
+    for (int i = 0; i < FUSION_MAX_PADS; i++) {
+        if (!fs->pads[i].present || fs->pads[i].slot != slot)
+            continue;
+        if (external_only && fs->pads[i].connection == FUSION_CONN_MCU)
+            continue;
+        count++;
+    }
+    return count;
+}
+
+bool fusion_slot_is_warm(const struct fusion_state *fs, int slot)
+{
+    if (!fs || slot <= 0 || slot >= FUSION_MAX_SLOTS)
+        return false;
+    return fs->slots[slot].active &&
+           fusion_slot_pad_count(fs, slot, false) == 0;
+}
+
+static bool slot_has_mcu(const struct fusion_state *fs, int slot)
+{
+    for (int i = 0; i < FUSION_MAX_PADS; i++) {
+        if (fs->pads[i].present &&
+            fs->pads[i].connection == FUSION_CONN_MCU &&
+            fs->pads[i].slot == slot)
+            return true;
+    }
+    return false;
+}
+
+static bool slot_eligible_for_auto_ext(const struct fusion_state *fs, int slot)
+{
+    if (slot < 0 || slot >= FUSION_MAX_SLOTS)
+        return false;
+    if (fs->separate_builtin && (slot == 0 || slot_has_mcu(fs, slot)))
+        return false;
+    return true;
+}
+
+static int find_vacant_external_slot(const struct fusion_state *fs,
+                                     const char *prefer_key)
+{
+    int best_slot = -1;
+    int best_count = FUSION_MAX_PADS + 1;
+
+    if (prefer_key && prefer_key[0]) {
+        for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
+            if (!slot_eligible_for_auto_ext(fs, s))
+                continue;
+            if (fs->slots[s].active &&
+                fusion_slot_pad_count(fs, s, true) == 0 &&
+                strcmp(fs->slots[s].warm_key, prefer_key) == 0)
+                return s;
+        }
+    }
+
+    for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
+        if (!slot_eligible_for_auto_ext(fs, s))
+            continue;
+        if (fusion_slot_pad_count(fs, s, true) == 0)
+            return s;
+    }
+
+    /* All eligible slots already have an external pad; pick least loaded. */
+    for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
+        int c;
+
+        if (!slot_eligible_for_auto_ext(fs, s))
+            continue;
+        c = fusion_slot_pad_count(fs, s, false);
+        if (c < best_count) {
+            best_count = c;
+            best_slot = s;
+        }
+    }
+    return best_slot >= 0 ? best_slot : 0;
+}
+
+static void displace_unpinned_external(struct fusion_state *fs, int slot,
+                                       const struct fusion_pad *except)
+{
+    for (int i = 0; i < FUSION_MAX_PADS; i++) {
+        struct fusion_pad *other = &fs->pads[i];
+        int next;
+
+        if (!other->present || other == except)
+            continue;
+        if (other->connection == FUSION_CONN_MCU || other->pinned ||
+            other->slot != slot)
+            continue;
+        /* Temporarily move other off `slot` so search skips `slot`. */
+        other->slot = -1;
+        next = find_vacant_external_slot(fs, NULL);
+        if (next == slot) {
+            for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
+                if (s != slot && slot_eligible_for_auto_ext(fs, s)) {
+                    next = s;
+                    break;
+                }
+            }
+        }
+        other->slot = next >= 0 ? next : slot;
+        fs->slots[other->slot].active = true;
+        fs->slots[other->slot].warm_key[0] = '\0';
+        fusion_refresh_slot(fs, other->slot);
+    }
+}
+
+static void reassign_unpinned_external(struct fusion_state *fs)
+{
+    int old_slots[FUSION_MAX_PADS];
+
+    for (int i = 0; i < FUSION_MAX_PADS; i++) {
+        old_slots[i] = fs->pads[i].slot;
+        if (fs->pads[i].present &&
+            fs->pads[i].connection != FUSION_CONN_MCU &&
+            !fs->pads[i].pinned) {
+            fs->pads[i].slot = -1;
+        }
+    }
+    for (int i = 0; i < FUSION_MAX_PADS; i++) {
+        struct fusion_pad *pad = &fs->pads[i];
+
+        if (!pad->present || pad->connection == FUSION_CONN_MCU ||
+            pad->pinned)
+            continue;
+        pad->slot = find_vacant_external_slot(fs, NULL);
+        fs->slots[pad->slot].active = true;
+        fs->slots[pad->slot].warm_key[0] = '\0';
+        if (old_slots[i] != pad->slot) {
+            if (old_slots[i] >= 0 && old_slots[i] < FUSION_MAX_SLOTS)
+                fusion_refresh_slot(fs, old_slots[i]);
+            fusion_refresh_slot(fs, pad->slot);
+        }
+    }
+    for (int s = 1; s < FUSION_MAX_SLOTS; s++) {
+        if (fusion_slot_pad_count(fs, s, false) == 0 &&
+            !fs->slots[s].warm_key[0]) {
+            fs->slots[s].active = false;
+        }
+    }
+}
+
+void fusion_set_separate_builtin(struct fusion_state *fs, bool separate)
+{
+    if (!fs || fs->separate_builtin == separate)
+        return;
+    fs->separate_builtin = separate;
+    reassign_unpinned_external(fs);
+}
+
+bool fusion_set_pad_slot(struct fusion_state *fs, const char *key,
+                         int slot_1based)
+{
+    int idx;
+    struct fusion_pad *pad;
+    struct fusion_pad_config *config;
+    int old_slot;
+    int target;
+
+    if (!fs || !key || !key[0] ||
+        slot_1based < 0 || slot_1based > FUSION_MAX_SLOTS)
+        return false;
+    config = config_create(fs, key);
+    if (!config)
+        return false;
+    config->pinned_slot = slot_1based;
+
+    idx = fusion_pad_index(fs, key);
+    if (idx < 0)
+        return true;
+
+    pad = &fs->pads[idx];
+    old_slot = pad->slot;
+    if (slot_1based == FUSION_SLOT_AUTO) {
+        pad->pinned = false;
+        if (pad->connection == FUSION_CONN_MCU) {
+            target = 0;
+        } else {
+            pad->slot = -1;
+            target = find_vacant_external_slot(fs, NULL);
+        }
+    } else {
+        target = slot_1based - 1;
+        pad->pinned = true;
+        if (pad->connection != FUSION_CONN_MCU && old_slot != target) {
+            /* If another external pad is already in `target`, move it to
+             * `old_slot` (swap) so two players don't silently collide. */
+            for (int i = 0; i < FUSION_MAX_PADS; i++) {
+                struct fusion_pad *other = &fs->pads[i];
+
+                if (!other->present || other == pad ||
+                    other->connection == FUSION_CONN_MCU ||
+                    other->slot != target)
+                    continue;
+                other->slot = old_slot;
+                if (other->pinned) {
+                    struct fusion_pad_config *oc = config_find(fs, other->key);
+
+                    other->pinned = false;
+                    if (oc)
+                        oc->pinned_slot = FUSION_SLOT_AUTO;
+                }
+                break;
+            }
+        }
+    }
+
+    pad->slot = target;
+    fs->slots[target].active = true;
+    fs->slots[target].warm_key[0] = '\0';
+    if (old_slot >= 1 && old_slot < FUSION_MAX_SLOTS && old_slot != target &&
+        fusion_slot_pad_count(fs, old_slot, false) == 0 &&
+        !fs->slots[old_slot].warm_key[0]) {
+        fs->slots[old_slot].active = false;
+    }
+    if (old_slot >= 0 && old_slot < FUSION_MAX_SLOTS)
+        fusion_refresh_slot(fs, old_slot);
+    fusion_refresh_slot(fs, target);
+    return true;
+}
+
+bool fusion_swap_pads(struct fusion_state *fs, const char *key_a,
+                      const char *key_b)
+{
+    int ia;
+    int ib;
+    int sa;
+    int sb;
+
+    if (!fs || !key_a || !key_b)
+        return false;
+    ia = fusion_pad_index(fs, key_a);
+    ib = fusion_pad_index(fs, key_b);
+    if (ia < 0 || ib < 0 || ia == ib)
+        return false;
+    sa = fs->pads[ia].slot;
+    sb = fs->pads[ib].slot;
+    fs->pads[ia].slot = sb;
+    fs->pads[ib].slot = sa;
+    if (fs->pads[ia].pinned) {
+        struct fusion_pad_config *ca = config_create(fs, fs->pads[ia].key);
+
+        if (ca)
+            ca->pinned_slot = sb + 1;
+    }
+    if (fs->pads[ib].pinned) {
+        struct fusion_pad_config *cb = config_create(fs, fs->pads[ib].key);
+
+        if (cb)
+            cb->pinned_slot = sa + 1;
+    }
+    fs->slots[sa].active = true;
+    fs->slots[sb].active = true;
+    fusion_refresh_slot(fs, sa);
+    fusion_refresh_slot(fs, sb);
+    return true;
+}
+
+int fusion_clear_idle_slots(struct fusion_state *fs)
+{
+    int cleared = 0;
+
+    if (!fs)
+        return 0;
+    for (int s = 1; s < FUSION_MAX_SLOTS; s++) {
+        if (!fs->slots[s].active)
+            continue;
+        if (fusion_slot_pad_count(fs, s, false) > 0)
+            continue;
+        fs->slots[s].active = false;
+        fs->slots[s].warm_key[0] = '\0';
+        fs->slots[s].l2_digital = false;
+        fs->slots[s].r2_digital = false;
+        memset(fs->slots[s].reported_keys, 0, sizeof(fs->slots[s].reported_keys));
+        for (int a = 0; a < FUSION_AXIS_COUNT; a++)
+            fs->slots[s].reported_abs[a] = INT_MIN;
+        cleared++;
+    }
+    return cleared;
+}
+
 /* --- pad registry --------------------------------------------------------- */
 
 int fusion_pad_index(const struct fusion_state *fs, const char *key)
@@ -880,9 +1388,6 @@ int fusion_pad_index(const struct fusion_state *fs, const char *key)
     return -1;
 }
 
-/* Two identical pads share vendor:product:connection, which the contract makes
- * the key.  The second one gets a "~2" suffix so neither pad is lost; the
- * suffix only depends on arrival order among otherwise identical pads. */
 static void unique_key(const struct fusion_state *fs, const char *key,
                        char *buf, size_t len)
 {
@@ -914,6 +1419,7 @@ struct fusion_pad *fusion_pad_add(struct fusion_state *fs, const char *key,
 
     memset(pad, 0, sizeof(*pad));
     pad->present = true;
+    pad->slot = -1;
     snprintf(pad->key, sizeof(pad->key), "%s", unique);
     snprintf(pad->name, sizeof(pad->name), "%s", name ? name : unique);
     pad->connection = connection;
@@ -922,8 +1428,15 @@ struct fusion_pad *fusion_pad_add(struct fusion_state *fs, const char *key,
 
     config = config_find(fs, pad->key);
     if (!config) {
-        /* The layout set over the socket may predate the pad showing up. */
-        config = config_find(fs, key);
+        char base[FUSION_KEY_MAX];
+
+        /* Exact match first; only fall back to base key for layout/remap on
+         * legacy configs, never for slot pinning across identical pads. */
+        base_key_of(pad->key, base, sizeof(base));
+        if (base[0] && strcmp(base, pad->key) != 0)
+            config = config_find(fs, base);
+        if (!config)
+            config = config_find(fs, key);
         if (!config)
             config = config_create(fs, pad->key);
     }
@@ -932,9 +1445,28 @@ struct fusion_pad *fusion_pad_add(struct fusion_state *fs, const char *key,
         pad->map_count = config->map_count;
         memcpy(pad->map, config->map, sizeof(pad->map));
     }
+
+    if (config && config->pinned_slot >= 1 &&
+        config->pinned_slot <= FUSION_MAX_SLOTS &&
+        !strcmp(config->key, pad->key)) {
+        pad->slot = config->pinned_slot - 1;
+        pad->pinned = true;
+        if (connection != FUSION_CONN_MCU)
+            displace_unpinned_external(fs, pad->slot, pad);
+    } else if (connection == FUSION_CONN_MCU) {
+        pad->slot = 0;
+        pad->pinned = false;
+    } else {
+        pad->slot = find_vacant_external_slot(fs, pad->key);
+        pad->pinned = false;
+    }
+    fs->slots[pad->slot].active = true;
+    if (connection != FUSION_CONN_MCU)
+        fs->slots[pad->slot].warm_key[0] = '\0';
+
     for (int slot = 0; slot < FUSION_AXIS_COUNT; slot++)
         axis_target_range(slot, &pad->abs_min[slot], &pad->abs_max[slot]);
-    fusion_refresh(fs);
+    fusion_refresh_slot(fs, pad->slot);
     return pad;
 }
 
@@ -957,14 +1489,30 @@ void fusion_pad_set_axis_range(struct fusion_state *fs, int index, int slot,
 bool fusion_pad_remove(struct fusion_state *fs, const char *key)
 {
     int index = fusion_pad_index(fs, key);
+    int old_slot;
+    bool was_ext;
+    char old_key[FUSION_KEY_MAX];
 
     if (index < 0)
         return false;
+    old_slot = fs->pads[index].slot;
+    was_ext = fs->pads[index].connection != FUSION_CONN_MCU;
+    snprintf(old_key, sizeof(old_key), "%s", fs->pads[index].key);
+
     memset(&fs->pads[index], 0, sizeof(fs->pads[index]));
     fs->pads[index].present = false;
     if (fs->pad_count > 0)
         fs->pad_count--;
-    fusion_refresh(fs);
+
+    if (was_ext && old_slot >= 1 && old_slot < FUSION_MAX_SLOTS &&
+        fusion_slot_pad_count(fs, old_slot, false) == 0) {
+        /* Keep P2..P4 warm across brief disconnects so emulators do not lose
+         * or scramble player ports mid-game. */
+        fs->slots[old_slot].active = true;
+        snprintf(fs->slots[old_slot].warm_key,
+                 sizeof(fs->slots[old_slot].warm_key), "%s", old_key);
+    }
+    fusion_refresh_slot(fs, old_slot);
     return true;
 }
 
@@ -981,7 +1529,7 @@ void fusion_pad_clear(struct fusion_state *fs, int index)
     memset(pad->abs, 0, sizeof(pad->abs));
     for (int i = 0; i < FUSION_AXIS_COUNT; i++)
         pad->abs_seq[i] = 0;
-    fusion_refresh(fs);
+    fusion_refresh_slot(fs, pad->slot);
 }
 
 void fusion_clear_pads(struct fusion_state *fs)
@@ -993,8 +1541,12 @@ void fusion_clear_pads(struct fusion_state *fs)
         fs->pads[i].present = false;
     }
     fs->pad_count = 0;
-    fs->l2_digital = false;
-    fs->r2_digital = false;
+    for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
+        fs->slots[s].active = false;
+        fs->slots[s].warm_key[0] = '\0';
+        fs->slots[s].l2_digital = false;
+        fs->slots[s].r2_digital = false;
+    }
 }
 
 /* --- merge --------------------------------------------------------------- */
@@ -1032,9 +1584,7 @@ void fusion_pad_consume_pointer_inputs(struct fusion_state *fs, int index)
     }
     if (!changed)
         return;
-    /* The next flush must re-report the consumed slots and the released key,
-     * not wait for a change that will never come. */
-    fusion_refresh(fs);
+    fusion_refresh_slot(fs, pad->slot);
 }
 
 void fusion_key_event(struct fusion_state *fs, int index, uint16_t code,
@@ -1048,7 +1598,6 @@ void fusion_key_event(struct fusion_state *fs, int index, uint16_t code,
     if (!pad->present)
         return;
     set_pad_key(pad, code, value != 0);
-    /* FUSION STATUS reports how long ago the pad was last heard from. */
     pad->last_seen_ms = ah_now_ms();
 }
 
@@ -1066,8 +1615,6 @@ void fusion_abs_event(struct fusion_state *fs, int index, int slot,
     pad = &fs->pads[index];
     if (!pad->present)
         return;
-    /* The shared rescale helper (#250): the per-pad shadow feeds the pointer
-     * with exactly the values this stores. */
     src.present = true;
     src.minimum = pad->abs_min[slot];
     src.maximum = pad->abs_max[slot];
@@ -1078,8 +1625,8 @@ void fusion_abs_event(struct fusion_state *fs, int index, int slot,
     pad->last_seen_ms = now_ms;
 }
 
-static void merge_state(const struct fusion_state *fs, uint32_t *keys,
-                        int *abs)
+static void merge_slot_state(const struct fusion_state *fs, int slot,
+                             uint32_t *keys, int *abs)
 {
     int64_t best_seq[FUSION_AXIS_COUNT];
 
@@ -1092,7 +1639,7 @@ static void merge_state(const struct fusion_state *fs, uint32_t *keys,
     for (int i = 0; i < FUSION_MAX_PADS; i++) {
         const struct fusion_pad *pad = &fs->pads[i];
 
-        if (!pad->present)
+        if (!pad->present || pad->slot != slot)
             continue;
         for (int w = 0; w < FUSION_KEY_WORDS; w++) {
             uint32_t bits = pad->keys[w];
@@ -1103,6 +1650,9 @@ static void merge_state(const struct fusion_state *fs, uint32_t *keys,
                 uint16_t mapped = fusion_map_code(pad, code);
 
                 bits &= bits - 1;
+                if (slot > 0 &&
+                    (mapped == KEY_HOMEPAGE || mapped == KEY_BACK))
+                    continue; /* system nav keys restricted to P1 in multi-player */
                 if (mapped <= KEY_MAX)
                     keys[mapped / 32] |= 1u << (mapped % 32);
             }
@@ -1121,8 +1671,10 @@ static void merge_state(const struct fusion_state *fs, uint32_t *keys,
     }
 }
 
-static void apply_trigger_mode(struct fusion_state *fs, uint32_t *keys, int *abs)
+static void apply_trigger_mode_slot(struct fusion_state *fs, int slot,
+                                    uint32_t *keys, int *abs)
 {
+    struct fusion_slot *st = &fs->slots[slot];
     bool raw_l2 = (keys[BTN_TL2 / 32] >> (BTN_TL2 % 32)) & 1;
     bool raw_r2 = (keys[BTN_TR2 / 32] >> (BTN_TR2 % 32)) & 1;
     bool dig_l2;
@@ -1133,12 +1685,12 @@ static void apply_trigger_mode(struct fusion_state *fs, uint32_t *keys, int *abs
     if (raw_r2 && abs[FUSION_AXIS_R2] == 0)
         abs[FUSION_AXIS_R2] = 255;
 
-    fs->l2_digital = trigger_digital_hysteresis(abs[FUSION_AXIS_L2],
-                                                fs->l2_digital);
-    fs->r2_digital = trigger_digital_hysteresis(abs[FUSION_AXIS_R2],
-                                                fs->r2_digital);
-    dig_l2 = raw_l2 || fs->l2_digital;
-    dig_r2 = raw_r2 || fs->r2_digital;
+    st->l2_digital = trigger_digital_hysteresis(abs[FUSION_AXIS_L2],
+                                                st->l2_digital);
+    st->r2_digital = trigger_digital_hysteresis(abs[FUSION_AXIS_R2],
+                                                st->r2_digital);
+    dig_l2 = raw_l2 || st->l2_digital;
+    dig_r2 = raw_r2 || st->r2_digital;
 
     if (fs->trigger_mode == TRIGGER_MODE_ANALOG) {
         keys[BTN_TL2 / 32] &= ~(1u << (BTN_TL2 % 32));
@@ -1159,21 +1711,24 @@ static void apply_trigger_mode(struct fusion_state *fs, uint32_t *keys, int *abs
     }
 }
 
-int fusion_flush(struct fusion_state *fs, session_emit_fn emit, void *ctx)
+int fusion_flush_slot(struct fusion_state *fs, int slot, session_emit_fn emit,
+                      void *ctx)
 {
     uint32_t keys[FUSION_KEY_WORDS];
     int abs[FUSION_AXIS_COUNT];
+    struct fusion_slot *st;
     int emitted = 0;
 
-    if (!fs || !emit)
+    if (!fs || !emit || slot < 0 || slot >= FUSION_MAX_SLOTS)
         return 0;
-    merge_state(fs, keys, abs);
-    apply_trigger_mode(fs, keys, abs);
+    st = &fs->slots[slot];
+    merge_slot_state(fs, slot, keys, abs);
+    apply_trigger_mode_slot(fs, slot, keys, abs);
 
     for (int w = 0; w < FUSION_KEY_WORDS; w++) {
-        uint32_t diff = keys[w] ^ fs->reported_keys[w];
+        uint32_t diff = keys[w] ^ st->reported_keys[w];
 
-        fs->reported_keys[w] = keys[w];
+        st->reported_keys[w] = keys[w];
         while (diff) {
             int bit = __builtin_ctz(diff);
             uint16_t code = (uint16_t)(w * 32 + bit);
@@ -1184,10 +1739,10 @@ int fusion_flush(struct fusion_state *fs, session_emit_fn emit, void *ctx)
         }
     }
     for (int a = 0; a < FUSION_AXIS_COUNT; a++) {
-        if (fs->reported_abs[a] == abs[a])
-            continue; /* INT_MIN never matches, so dirty axes always report */
+        if (st->reported_abs[a] == abs[a])
+            continue;
         emit(ctx, EV_ABS, fusion_axis_codes[a], abs[a]);
-        fs->reported_abs[a] = abs[a];
+        st->reported_abs[a] = abs[a];
         emitted++;
     }
     if (emitted > 0)
@@ -1195,22 +1750,44 @@ int fusion_flush(struct fusion_state *fs, session_emit_fn emit, void *ctx)
     return emitted;
 }
 
+int fusion_flush(struct fusion_state *fs, session_emit_fn emit, void *ctx)
+{
+    return fusion_flush_slot(fs, 0, emit, ctx);
+}
+
+void fusion_refresh_slot(struct fusion_state *fs, int slot)
+{
+    if (!fs || slot < 0 || slot >= FUSION_MAX_SLOTS)
+        return;
+    for (int a = 0; a < FUSION_AXIS_COUNT; a++)
+        fs->slots[slot].reported_abs[a] = INT_MIN;
+}
+
 void fusion_refresh(struct fusion_state *fs)
 {
     if (!fs)
         return;
-    for (int a = 0; a < FUSION_AXIS_COUNT; a++)
-        fs->reported_abs[a] = INT_MIN;
+    for (int s = 0; s < FUSION_MAX_SLOTS; s++)
+        fusion_refresh_slot(fs, s);
+}
+
+void fusion_reset_slot_reported(struct fusion_state *fs, int slot)
+{
+    if (!fs || slot < 0 || slot >= FUSION_MAX_SLOTS)
+        return;
+    memset(fs->slots[slot].reported_keys, 0,
+           sizeof(fs->slots[slot].reported_keys));
+    fs->slots[slot].l2_digital = false;
+    fs->slots[slot].r2_digital = false;
+    fusion_refresh_slot(fs, slot);
 }
 
 void fusion_reset_reported(struct fusion_state *fs)
 {
     if (!fs)
         return;
-    memset(fs->reported_keys, 0, sizeof(fs->reported_keys));
-    fs->l2_digital = false;
-    fs->r2_digital = false;
-    fusion_refresh(fs);
+    for (int s = 0; s < FUSION_MAX_SLOTS; s++)
+        fusion_reset_slot_reported(fs, s);
 }
 
 void fusion_set_trigger_mode(struct fusion_state *fs, enum trigger_mode mode)
@@ -1221,15 +1798,24 @@ void fusion_set_trigger_mode(struct fusion_state *fs, enum trigger_mode mode)
     fusion_refresh(fs);
 }
 
+int fusion_release_slot(struct fusion_state *fs, int slot, session_emit_fn emit,
+                        void *ctx)
+{
+    struct fusion_slot *st;
+
+    if (!fs || !emit || slot < 0 || slot >= FUSION_MAX_SLOTS)
+        return 0;
+    st = &fs->slots[slot];
+    st->l2_digital = false;
+    st->r2_digital = false;
+    return session_release_bits(st->reported_keys, FUSION_KEY_WORDS,
+                                st->reported_abs, fusion_axis_codes,
+                                FUSION_AXIS_COUNT, emit, ctx);
+}
+
 int fusion_release(struct fusion_state *fs, session_emit_fn emit, void *ctx)
 {
-    if (!fs || !emit)
-        return 0;
-    fs->l2_digital = false;
-    fs->r2_digital = false;
-    return session_release_bits(fs->reported_keys, FUSION_KEY_WORDS,
-                                fs->reported_abs, fusion_axis_codes,
-                                FUSION_AXIS_COUNT, emit, ctx);
+    return fusion_release_slot(fs, 0, emit, ctx);
 }
 
 /* --- status --------------------------------------------------------------- */
@@ -1246,8 +1832,6 @@ static void sanitize_name(const char *in, char *out, size_t len)
     for (size_t i = 0; in[i] && used + 1 < len; i++) {
         unsigned char c = (unsigned char)in[i];
 
-        /* The name is the last field of the line: keep it printable and
-         * space-safe, never let a kernel-provided '\\n' end the frame. */
         out[used++] = (c < 0x20 || c == 0x7f) ? ' ' : (char)c;
     }
     out[used] = '\0';
@@ -1257,6 +1841,7 @@ size_t fusion_status_format(const struct fusion_state *fs, int64_t now_ms,
                             char *buf, size_t len)
 {
     size_t used;
+    int n;
 
     if (!buf || len == 0)
         return 0;
@@ -1269,11 +1854,50 @@ size_t fusion_status_format(const struct fusion_state *fs, int64_t now_ms,
     if (used >= len)
         return len - 1;
 
+    n = snprintf(buf + used, len - used, "MODE SEPARATE %d\n",
+                 fs->separate_builtin ? 1 : 0);
+    if (n > 0 && (size_t)n < len - used)
+        used += (size_t)n;
+
+    for (int s = 0; s < FUSION_MAX_SLOTS && used + 1 < len; s++) {
+        const char *state = "OFF";
+
+        if (fs->enabled && fs->slots[s].active)
+            state = fusion_slot_pad_count(fs, s, false) > 0 ? "ACTIVE" : "WARM";
+        n = snprintf(buf + used, len - used, "SLOT %d %s\n", s + 1, state);
+        if (n <= 0 || (size_t)n >= len - used)
+            return len - 1;
+        used += (size_t)n;
+    }
+
+    for (int i = 0; i < FUSION_MAX_PADS && used + 1 < len; i++) {
+        const struct fusion_pad *pad = &fs->pads[i];
+        const struct fusion_pad_config *cfg;
+        char mapbuf[256];
+
+        if (!pad->present)
+            continue;
+        cfg = config_find_const(fs, pad->key);
+        if (pad->map_count > 0)
+            fusion_format_remap_list(pad->map, pad->map_count, mapbuf,
+                                     sizeof(mapbuf));
+        else if (cfg && cfg->map_count > 0)
+            fusion_format_remap_list(cfg->map, cfg->map_count, mapbuf,
+                                     sizeof(mapbuf));
+        else
+            snprintf(mapbuf, sizeof(mapbuf), "-");
+        n = snprintf(buf + used, len - used, "PADMETA %s %d %d %s\n",
+                     pad->key, pad->slot + 1, pad->pinned ? 1 : 0,
+                     mapbuf[0] ? mapbuf : "-");
+        if (n <= 0 || (size_t)n >= len - used)
+            return len - 1;
+        used += (size_t)n;
+    }
+
     for (int i = 0; i < FUSION_MAX_PADS && used + 1 < len; i++) {
         const struct fusion_pad *pad = &fs->pads[i];
         char name[FUSION_NAME_MAX];
         int64_t age;
-        int n;
 
         if (!pad->present)
             continue;

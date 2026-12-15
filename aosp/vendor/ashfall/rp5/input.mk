@@ -10,4 +10,7 @@ PRODUCT_PACKAGES += ashfall-rp5-input
 
 PRODUCT_COPY_FILES += \
     vendor/ashfall/rp5/input/configs/idc/AshFall_Fusion_Controller.idc:system/usr/idc/AshFall_Fusion_Controller.idc \
+    vendor/ashfall/rp5/input/configs/idc/AshFall_Fusion_Controller_P2.idc:system/usr/idc/AshFall_Fusion_Controller_P2.idc \
+    vendor/ashfall/rp5/input/configs/idc/AshFall_Fusion_Controller_P3.idc:system/usr/idc/AshFall_Fusion_Controller_P3.idc \
+    vendor/ashfall/rp5/input/configs/idc/AshFall_Fusion_Controller_P4.idc:system/usr/idc/AshFall_Fusion_Controller_P4.idc \
     vendor/ashfall/rp5/input/configs/keylayout/AshFall_Fusion_Controller.kl:system/usr/keylayout/AshFall_Fusion_Controller.kl
