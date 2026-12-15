@@ -21,3 +21,4 @@ config/ashfall.local.conf
 
 # Brand asset build output
 /assets/brand/bootanimation/build/
+/assets/brand/animations/*/build/
