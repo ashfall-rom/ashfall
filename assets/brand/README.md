@@ -11,7 +11,7 @@ first, promote later.
 | `png/ashfall-avatar-*.png` | Org avatar, 512 px for GitHub plus a 1024 px copy. Square, Soot-filled, no transparent corners. |
 | `social/<repo>.png` | Social preview card per repository, 1280x640, mark on the bloom + repo name + tagline. |
 | `bootanimation/generate.py` | Renders the boot animation frames and packages `bootanimation.zip`. |
-| `bootanimation/preview.mp4` | 22.7 s watchable preview (1280x720): the intro once, then 1.5 ambient loops. |
+| `bootanimation/preview.mp4` | 22.5 s watchable preview (1280x720): the intro once, then 1.5 ambient loops. |
 | `bootanimation/build/` | Generated output (gitignored). |
 
 ## The idea
@@ -58,10 +58,9 @@ Pillow; ffmpeg is only needed for the mp4 preview.
 * **Speed arc.** The intro does not drift at one rate. A speed profile runs
   slow -> peak (32x the ambient drift, `SPEED_PEAK`) -> slow, and *position is
   its integral*, so each frame's streak length comes from the real velocity
-  rather than a guess. The acceleration is short (0.425 s, `T_RAMP_UP`) so even
-  a quick boot reaches the burst; the deceleration is longer (0.85 s,
-  `T_RAMP_DOWN`) around a 1.1 s hold (`T_HOLD`, halved at the reporter's
-  request, #166). Streak energy is divided by its
+  rather than a guess. The acceleration is short (0.46 s, `T_RAMP_UP`) so even
+  a quick boot reaches the burst; the deceleration is longer (1.0 s,
+  `T_RAMP_DOWN`) around a 0.97 s hold (`T_HOLD`). Streak energy is scaled down with
   length, so fast motes smear and dim instead of turning into laser lines, and
   stretched motes are forced slightly defocused so the smear stays soft-edged.
   The profile ends at exactly the ambient rate, which is why the hand-off to the
@@ -72,37 +71,40 @@ Pillow; ffmpeg is only needed for the mp4 preview.
 * **Occlusion.** Motes are split by `z` against the mark's plane and drawn
   before or after the glyph, so some pass *in front of* the A. This is the
   change that stops the logo reading as a decal.
-* **Optics.** Defocus is a per-mote soft falloff chosen by distance from the
-  focus plane, distance haze dims far motes, and motion blur is an anisotropic
-  streak sprite rather than subframe sampling (sampling left visible beads once
-  a mote moved more than its own radius per subframe).
-* **Bloom, no ember.** The light is one smooth long-tailed falloff behind the
-  mark - no bright core, no dot. The A appears *into* the glow: the bloom
-  builds first and the glyph fades up lit by it. (An earlier version stacked
-  discs for volume and drew a hot ember; the overlap banded and the dot pulled
-  the eye away from the A.)
+* **Linear light & optics.** Rendering runs in linear RGB before a
+  shadow-preserving filmic roll-off, so `#FF8A3D` Ember stays saturated rather
+  than washing out under gamma. Defocus uses per-mote falloff levels (with
+  soft lens-bokeh profiles for near embers), tumbling aspect ratios for ash
+  flakes lit dynamically near the central bloom, distance haze, and tapered
+  vertical velocity streaks that preserve momentum during the fast burst.
+* **Bloom & rack-focus reveal.** The backlight is a localized two-stage
+  analytical Ember gradient with gentle periodic thermal convection behind the
+  mark (no overlapping sprite discs, no outer vignette edge). Rather than a
+  flat opacity fade, the **A** emerges softly inside the rising glow with warm
+  inner bevel rim-light and outer light-wrap halation, then racks smoothly into
+  crisp `#EDE9E4` Ash focus.
 
 Timeline:
 
-1. **part0, once (4.7 s, 141 frames)** - ash drifts slowly for half a second,
-   ramps to a blur over 0.425 s, holds it for 1.1 s, then decelerates over
-   0.85 s. The bloom arrives with the slowdown, and the A fades up over 2 s
-   (`GLYPH_IN`, 2.6 -> 4.6 s) lit by it, finishing right as the intro ends.
-   Only the time spent at full speed was shortened (#166); the ramps and the
-   bloom/settle beats moved with it, which is why the intro is 1.1 s shorter.
-2. **part1, loops (12 s)** - the mark holds with the bloom breathing gently
-   while motes drift past in front and behind it.
+1. **part0, once (4.5 s, 135 frames)** - ash and embers awaken and accelerate
+   over 0.46 s (`T_RAMP_UP`), hold the vertical rush for 0.97 s (`T_HOLD`),
+   then decelerate over 1.0 s (`T_RAMP_DOWN`). As the field slows, the Ember
+   bloom and soft silhouette ignite together (`1.65 -> 3.30 s`) and rack into
+   sharp focus (`2.05 -> 3.90 s`) before handing off to the loop.
+2. **part1, loops (12 s, 360 frames)** - the mark holds with subtle thermal
+   bloom flicker while glowing embers, foreground bokeh, and tumbling ash
+   flakes drift past in front and behind it.
 
 Why the loop does not read as a loop:
 
 * each mote owns its own life cycle with a random phase, and only fades near
-  its own respawn boundary - nothing fades in or out in unison;
-* the bloom is driven by wrapping value noise whose period is exactly the loop
-  length, so it flickers slightly rather than pulsing;
+  its own respawn boundary where vertical wrapping occurs;
+* horizontal curl sway, flake tumble, ember shimmer, and bloom convection all
+  use integer harmonics of the loop clock `u`, while `part0`'s slow clock ends
+  at the exact phase and velocity where `part1` begins;
 * the loop is 12 s, longer than a typical boot, so the seam is rarely reached;
-* part1 starts at the phase *and* the speed part0 ends on, so the play-once ->
-  loop boundary is continuous (measured mean difference: 0.6/255, i.e. one frame
-  of motion).
+* `part0 -> part1` and `part1 -> part1` boundaries match one frame of natural
+  motion (measured mean abs difference ~0.45–0.47/255).
 
 `desc.txt`:
 
@@ -129,10 +131,10 @@ panel is 1080x1920 native portrait and SurfaceFlinger reports 1920x1080 logical
 (`docs/rp5/display.md`), so the scene is authored landscape - but that is exactly
 the kind of assumption worth checking once on hardware before promoting.
 
-Current output: 174 + 360 frames, 41.7 MB. The zip must contain **stored**
-(uncompressed) entries, which the generator does. Frames are saved as 256-colour
-palette PNGs: the image is a black-to-ember ramp, so that is visually lossless
-and roughly halves the size.
+Current output: 135 + 360 frames, 47.7 MB. The zip must contain **stored**
+(uncompressed) entries, which the generator does. Frames are quantized to 256
+colours via `libimagequant` (with `FASTOCTREE` fallback) and Floyd-Steinberg
+dithering, keeping gradients smooth while cutting zip size roughly in half.
 
 Requires numpy, Pillow and `rsvg-convert`; ffmpeg for `--preview` only.
 
