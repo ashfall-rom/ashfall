@@ -10,9 +10,12 @@ first, promote later.
 | `render.sh` | Renders the GitHub rasters: org avatar (`png/`) and repo social preview cards (`social/`). `--check` diffs against the committed files. |
 | `png/ashfall-avatar-*.png` | Org avatar, 512 px for GitHub plus a 1024 px copy. Square, Soot-filled, no transparent corners. |
 | `social/<repo>.png` | Social preview card per repository, 1280x640, mark on the bloom + repo name + tagline. |
-| `bootanimation/generate.py` | Renders the boot animation frames and packages `bootanimation.zip`. |
+| `bootanimation/generate.py` | Renders the original ashfall boot animation frames and packages `bootanimation.zip`. |
 | `bootanimation/preview.mp4` | 22.5 s watchable preview (1280x720): the intro once, then 1.5 ambient loops. |
 | `bootanimation/build/` | Generated output (gitignored). |
+| `animations/ember-forge/` | **Active OS boot animation** (`135 + 300` frames, `57.6 MB`): swirling 3D thermal vortex & full-width molten forge of the **A** (`preview.mp4` at `1920x1080`). |
+| `animations/horizon-pulse/` | Alternate boot animation (`126 + 300` frames): anamorphic horizon flare & light curtain. |
+| `animations/cinder-wane/` | Shutdown animation candidate (`120` frames, play-once): wind-driven ember dissolution to `#000000`. |
 
 ## The idea
 
