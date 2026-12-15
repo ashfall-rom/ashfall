@@ -124,12 +124,31 @@ static void save_layouts(void) {
     fclose(file);
 }
 
-/* FUSION STATUS: the header packet, then one PAD packet per pad - the client
- * must accept both framings, so the mock exercises the harder one. */
+static int separate_builtin = 0;
+static int pad_slot[PAD_COUNT] = {1, 1};
+static int pad_pinned[PAD_COUNT] = {0, 0};
+
+/* FUSION STATUS: the header packet, then metadata and one PAD packet per pad -
+ * the client must accept both framings, so the mock exercises the harder one. */
 static void send_fusion_status(int fd) {
     char line[256];
     snprintf(line, sizeof(line), "OK FUSION %d PADS %d", fusion_on() ? 1 : 0, PAD_COUNT);
     reply(fd, line);
+    snprintf(line, sizeof(line), "MODE SEPARATE %d", separate_builtin);
+    reply(fd, line);
+    for (int s = 1; s <= 4; s++) {
+        int active = (fusion_on() && s == 1);
+        for (int i = 0; i < PAD_COUNT; i++) {
+            if (fusion_on() && pad_slot[i] == s) active = 1;
+        }
+        snprintf(line, sizeof(line), "SLOT %d %s", s, active ? "ACTIVE" : "OFF");
+        reply(fd, line);
+    }
+    for (int i = 0; i < PAD_COUNT; i++) {
+        snprintf(line, sizeof(line), "PADMETA %s %d %d -", PAD_KEYS[i], pad_slot[i],
+                 pad_pinned[i]);
+        reply(fd, line);
+    }
     for (int i = 0; i < PAD_COUNT; i++) {
         snprintf(line, sizeof(line), "PAD %s %s %d %s", PAD_KEYS[i], pad_layout[i],
                  (i + 1) * 7, PAD_NAMES[i]);
@@ -140,12 +159,34 @@ static void send_fusion_status(int fd) {
 static void handle_fusion(int fd, const char *request) {
     char key[64];
     char value[64];
+    int slot_val = 0;
     if (strcmp(request, "FUSION STATUS") == 0) {
         send_fusion_status(fd);
     } else if (strcmp(request, "FUSION ON") == 0 || strcmp(request, "FUSION OFF") == 0) {
         /* The app writes persist.ashfall.pad.fusion itself; the command is the
          * same effect without waiting for the daemon's property read. */
         reply(fd, "OK");
+    } else if (sscanf(request, "FUSION SEPARATE %d", &slot_val) == 1) {
+        separate_builtin = slot_val ? 1 : 0;
+        if (!pad_pinned[1]) {
+            pad_slot[1] = separate_builtin ? 2 : 1;
+        }
+        reply(fd, "OK");
+    } else if (strcmp(request, "FUSION CLEAR_SLOTS") == 0) {
+        reply(fd, "OK");
+    } else if (sscanf(request, "FUSION SLOT %63s %d", key, &slot_val) == 2) {
+        const int index = pad_index(key);
+        if (index < 0 || slot_val < 0 || slot_val > 4) {
+            reply(fd, "ERR bad slot");
+        } else if (slot_val == 0) {
+            pad_pinned[index] = 0;
+            pad_slot[index] = (index == 1 && separate_builtin) ? 2 : 1;
+            reply(fd, "OK");
+        } else {
+            pad_pinned[index] = 1;
+            pad_slot[index] = slot_val;
+            reply(fd, "OK");
+        }
     } else if (strcmp(request, "FUSION RESCAN") == 0) {
         fprintf(stderr, "FUSION RESCAN\n");
         fflush(stderr);

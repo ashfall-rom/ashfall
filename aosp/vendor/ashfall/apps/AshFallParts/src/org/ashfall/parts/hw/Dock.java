@@ -90,7 +90,7 @@ public final class Dock {
     }
 
     public static boolean internalGamepad() {
-        return Props.getBoolean(INTERNAL_GAMEPAD, false);
+        return Props.getBoolean(INTERNAL_GAMEPAD, true);
     }
 
     public static void setInternalGamepad(boolean enabled) {

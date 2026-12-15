@@ -276,7 +276,7 @@ static void handle_fusion(struct control *control, int fd, char **tokens,
                           int count)
 {
     struct fusion_state *fs = control->ctx->fusion;
-    char text[1536];
+    char text[4096];
     char key[FUSION_KEY_MAX];
     enum fusion_layout layout;
 
@@ -301,6 +301,18 @@ static void handle_fusion(struct control *control, int fd, char **tokens,
                      sizeof(fs->enabled_text));
         ah_logf(AH_LOG_INFO, "control: FUSION %s", on ? "ON" : "OFF");
         reply(fd, "OK\n");
+    } else if (count == 3 && !strcmp(tokens[1], "SEPARATE")) {
+        if (!strcmp(tokens[2], "1") || !strcmp(tokens[2], "0")) {
+            bool sep = !strcmp(tokens[2], "1");
+
+            fusion_set_separate_builtin(fs, sep);
+            prop_get_str(PROP_FUSION_SEPARATE, fs->separate_text,
+                         sizeof(fs->separate_text));
+            ah_logf(AH_LOG_INFO, "control: FUSION SEPARATE %d", sep ? 1 : 0);
+            reply(fd, "OK\n");
+        } else {
+            reply(fd, "ERR bad value\n");
+        }
     } else if (count == 4 && !strcmp(tokens[1], "LAYOUT")) {
         snprintf(key, sizeof(key), "%s", tokens[2]);
         if (!fusion_layout_parse(tokens[3], &layout)) {
@@ -308,17 +320,61 @@ static void handle_fusion(struct control *control, int fd, char **tokens,
         } else if (!fusion_set_layout(fs, key, layout)) {
             reply(fd, "ERR bad pad key\n");
         } else {
+            fusion_config_save(fs);
             log_fusion_settings(fs);
             reply(fd, "OK\n");
         }
-    } else if (count == 4 && !strcmp(tokens[1], "REMAP")) {
+    } else if ((count == 3 || count == 4) && !strcmp(tokens[1], "REMAP")) {
+        const char *map_text = (count == 4 && strcmp(tokens[3], "-") != 0)
+                                   ? tokens[3]
+                                   : "";
+
         snprintf(key, sizeof(key), "%s", tokens[2]);
-        if (!fusion_set_remap(fs, key, tokens[3])) {
+        if (!fusion_set_remap(fs, key, map_text)) {
             reply(fd, "ERR bad pad key\n");
         } else {
+            fusion_config_save(fs);
             log_fusion_settings(fs);
             reply(fd, "OK\n");
         }
+    } else if (count == 4 && !strcmp(tokens[1], "SLOT")) {
+        int slot_num = -1;
+
+        snprintf(key, sizeof(key), "%s", tokens[2]);
+        if (!strcasecmp(tokens[3], "AUTO")) {
+            slot_num = FUSION_SLOT_AUTO;
+        } else {
+            char *end = NULL;
+            long val = strtol(tokens[3], &end, 10);
+
+            if (end != tokens[3] && (!end || *end == '\0') &&
+                val >= 0 && val <= FUSION_MAX_SLOTS) {
+                slot_num = (int)val;
+            }
+        }
+        if (slot_num < 0) {
+            reply(fd, "ERR bad slot\n");
+        } else if (!fusion_set_pad_slot(fs, key, slot_num)) {
+            reply(fd, "ERR bad pad key\n");
+        } else {
+            fusion_config_save(fs);
+            ah_logf(AH_LOG_INFO, "fusion: slot %s -> %d", key, slot_num);
+            reply(fd, "OK\n");
+        }
+    } else if (count == 4 && !strcmp(tokens[1], "SWAP")) {
+        if (!fusion_swap_pads(fs, tokens[2], tokens[3])) {
+            reply(fd, "ERR cannot swap pads\n");
+        } else {
+            fusion_config_save(fs);
+            ah_logf(AH_LOG_INFO, "fusion: swapped %s <-> %s", tokens[2],
+                    tokens[3]);
+            reply(fd, "OK\n");
+        }
+    } else if (count == 2 && !strcmp(tokens[1], "CLEAR_SLOTS")) {
+        int cleared = fusion_clear_idle_slots(fs);
+
+        ah_logf(AH_LOG_INFO, "fusion: cleared %d idle slot(s)", cleared);
+        reply(fd, "OK\n");
     } else if (count == 2 && !strcmp(tokens[1], "RESCAN")) {
         fs->rescan = true;
         reply(fd, "OK\n");

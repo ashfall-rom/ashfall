@@ -48,6 +48,7 @@
  */
 struct uinput_dev_spec {
     const char *name;
+    const char *phys; /* optional UI_SET_PHYS path so EventHub distinguishes identical VID/PID */
     uint16_t bustype;
     uint16_t vendor;
     uint16_t product;

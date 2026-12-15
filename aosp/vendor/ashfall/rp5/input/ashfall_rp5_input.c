@@ -203,9 +203,24 @@ static const char *mcu_pad_key(void)
  * the source ranges, and the shadow's own fd, node path and output state. */
 struct ff_relay {
     bool used;
+    int src_slot;
     int src_id;
     int pad_id;
     struct ff_effect effect;
+};
+
+struct fusion_uinput_slot {
+    int uinput_fd;
+    int own_fd;
+    char own_node[64];
+    bool rumble;
+    int64_t last_uinput_ms;
+    int64_t last_self_ms;
+    struct {
+        bool used;
+        int id;
+        struct ff_effect effect;
+    } effects[FUSION_FF_MAX];
 };
 
 struct pad_handle {
@@ -236,24 +251,16 @@ struct daemon {
     struct control *control;
 
     struct pad_handle pads[FUSION_MAX_PADS];
-
-    /* Effects uploaded to the fusion uinput device, replayed to the pads. */
-    struct {
-        bool used;
-        int id;
-        struct ff_effect effect;
-    } effects[FUSION_FF_MAX];
+    struct fusion_uinput_slot fusion_slots[FUSION_MAX_SLOTS];
 
     int mcu_fd;
-    int uinput_fd;
+    int uinput_fd; /* phase-5 single device when fusion is off */
     int pointer_fd; /* external-display pointer device, -1 while off (#131) */
     int syskey_fd;  /* Home/Back/Menu keyboard device (#185) */
-    int own_fd;    /* our own event node, for EV_FF play events */
     int notify_fd; /* inotify watch on /dev/input */
 
-    bool fusion_device; /* the uinput device currently is the fusion pad */
+    bool fusion_device; /* the daemon currently runs virtual fusion slots */
     bool grabbed;       /* a tester owns GRAB ON */
-    bool rumble;        /* the uinput device really advertises EV_FF */
     bool mcu_wanted;    /* input_mcu_wanted(): screen on or docked override (#233) */
 
     /* External-display gamepad pointer (#131): mapping logic plus the switch
@@ -389,50 +396,76 @@ static const struct uinput_dev_ops uinput_ops = {
  * identities cannot be switched in place, so a toggle destroys and recreates
  * the device - one device at a time, never two.
  */
-static int create_uinput(struct daemon *d, bool fusion_on)
+static int create_phase5_uinput(struct daemon *d)
+{
+    struct uinput_dev_spec spec;
+    bool rumble = false;
+    int fd;
+
+    (void)d;
+    memset(&spec, 0, sizeof(spec));
+    spec.name = FUSION_NAME_OFF;
+    spec.bustype = BUS_USB;
+    spec.vendor = FUSION_MCU_VID;
+    spec.product = FUSION_MCU_PID;
+    spec.version = 1;
+    spec.keys = mcu_key_caps;
+    spec.key_count = (int)ARRAY_SIZE(mcu_key_caps);
+    spec.axes = axis_codes;
+    spec.axis_count = (int)ARRAY_SIZE(axis_codes);
+
+    fd = uinput_dev_create(&uinput_ops, &spec, &rumble);
+    if (fd < 0) {
+        ah_logf(AH_LOG_ERROR, "uinput %s: %s", spec.name, strerror(errno));
+        return -1;
+    }
+    ah_logf(AH_LOG_INFO, "uinput %s created (%04x:%04x)", spec.name,
+            spec.vendor, spec.product);
+    return fd;
+}
+
+static int create_fusion_uinput(struct daemon *d, int slot)
 {
     struct uinput_dev_spec spec;
     struct input_absinfo fusion_absinfo[FUSION_AXIS_COUNT];
     bool rumble = false;
     int fd;
 
+    if (slot < 0 || slot >= FUSION_MAX_SLOTS)
+        return -1;
     memset(&spec, 0, sizeof(spec));
-    spec.name = fusion_on ? FUSION_NAME_ON : FUSION_NAME_OFF;
+    spec.name = fusion_slot_name(slot);
+    spec.phys = fusion_slot_phys(slot);
     spec.bustype = BUS_USB;
-    spec.vendor = fusion_on ? FUSION_VID : FUSION_MCU_VID;
-    spec.product = fusion_on ? FUSION_PID : FUSION_MCU_PID;
+    spec.vendor = FUSION_VID;
+    spec.product = FUSION_PID;
     spec.version = 1;
-    if (fusion_on) {
-        spec.keys = fusion_key_caps;
-        spec.key_count = fusion_key_cap_count;
-        spec.axes = fusion_axis_codes;
-        spec.axis_count = FUSION_AXIS_COUNT;
-        memset(fusion_absinfo, 0, sizeof(fusion_absinfo));
-        for (int i = 0; i < FUSION_AXIS_COUNT; i++) {
-            fusion_slot_axis_range(i, &fusion_absinfo[i].minimum,
-                                   &fusion_absinfo[i].maximum);
-        }
-        spec.absinfo = fusion_absinfo;
-        spec.rumble = true;
-    } else {
-        spec.keys = mcu_key_caps;
-        spec.key_count = (int)ARRAY_SIZE(mcu_key_caps);
-        spec.axes = axis_codes;
-        spec.axis_count = (int)ARRAY_SIZE(axis_codes);
+    spec.keys = fusion_key_caps;
+    spec.key_count = fusion_key_cap_count;
+    spec.axes = fusion_axis_codes;
+    spec.axis_count = FUSION_AXIS_COUNT;
+    memset(fusion_absinfo, 0, sizeof(fusion_absinfo));
+    for (int i = 0; i < FUSION_AXIS_COUNT; i++) {
+        fusion_slot_axis_range(i, &fusion_absinfo[i].minimum,
+                               &fusion_absinfo[i].maximum);
     }
+    spec.absinfo = fusion_absinfo;
+    spec.rumble = true;
 
     fd = uinput_dev_create(&uinput_ops, &spec, &rumble);
-    d->rumble = rumble;
+    d->fusion_slots[slot].rumble = rumble;
     if (fd < 0) {
-        ah_logf(AH_LOG_ERROR, "uinput %s: %s%s", spec.name, strerror(errno),
-                fusion_on ? " (EV_FF/rumble, then without)" : "");
+        ah_logf(AH_LOG_ERROR, "uinput %s (P%d): %s (EV_FF/rumble, then without)",
+                spec.name, slot + 1, strerror(errno));
         return -1;
     }
-    if (fusion_on && !rumble)
+    if (!rumble)
         ah_logf(AH_LOG_WARN,
-                "uinput: kernel refused EV_FF/FF_RUMBLE, rumble relay off");
-    ah_logf(AH_LOG_INFO, "uinput %s created (%04x:%04x%s)", spec.name,
-            spec.vendor, spec.product, rumble ? ", rumble" : "");
+                "uinput P%d: kernel refused EV_FF/FF_RUMBLE, rumble relay off",
+                slot + 1);
+    ah_logf(AH_LOG_INFO, "uinput %s created (P%d, %04x:%04x, phys=%s%s)",
+            spec.name, slot + 1, spec.vendor, spec.product, spec.phys,
+            rumble ? ", rumble" : "");
     return fd;
 }
 
@@ -582,10 +615,22 @@ static void join_path(char *buf, size_t len, const char *dir, const char *name)
     buf[dlen + 1 + nlen] = '\0';
 }
 
-/* Our own event node: needed to read EV_FF play events back from the device we
- * created (a uinput device cannot receive them any other way). */
-static int open_self_node(void)
+static bool slot_own_by_node(const struct daemon *d, const char *node)
 {
+    for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
+        if (d->fusion_slots[s].own_fd >= 0 &&
+            !strcmp(d->fusion_slots[s].own_node, node))
+            return true;
+    }
+    return false;
+}
+
+/* Our own event node for one fusion slot: needed to read EV_FF play events
+ * back from the virtual device we created. */
+static int open_self_node_for_slot(struct daemon *d, int slot)
+{
+    const char *want_name = fusion_slot_name(slot);
+    const char *want_phys = fusion_slot_phys(slot);
     DIR *dir = opendir(INPUT_DIR);
 
     if (!dir)
@@ -593,23 +638,32 @@ static int open_self_node(void)
     for (struct dirent *entry = readdir(dir); entry; entry = readdir(dir)) {
         struct input_id id;
         char name[FUSION_NAME_MAX];
+        char phys[64];
         char path[64];
         int fd;
 
         if (strncmp(entry->d_name, "event", 5) != 0)
             continue;
         join_path(path, sizeof(path), INPUT_DIR, entry->d_name);
+        if (slot_own_by_node(d, path))
+            continue;
         fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0)
             continue;
         memset(&id, 0, sizeof(id));
         name[0] = '\0';
+        phys[0] = '\0';
         if (ioctl(fd, EVIOCGID, &id) == 0 &&
             ioctl(fd, EVIOCGNAME(sizeof(name)), name) > 0 &&
-            fusion_is_self(id.vendor, id.product, name)) {
-            /* No EVIOCSMASK here: a per-type mask only filters the codes
-             * listed for that type, so keys and axes would still be read
-             * back.  Non-FF events from our own node are ignored below. */
+            id.vendor == FUSION_VID && id.product == FUSION_PID &&
+            !strcmp(name, want_name)) {
+            if (ioctl(fd, EVIOCGPHYS(sizeof(phys)), phys) > 0 &&
+                strcmp(phys, want_phys) != 0) {
+                close(fd);
+                continue;
+            }
+            snprintf(d->fusion_slots[slot].own_node,
+                     sizeof(d->fusion_slots[slot].own_node), "%s", path);
             closedir(dir);
             return fd;
         }
@@ -626,6 +680,47 @@ static void sink_emit(void *ctx, uint16_t type, uint16_t code, int32_t value)
     if (!d || d->uinput_fd < 0)
         return;
     emit_event(d->uinput_fd, type, code, value);
+}
+
+struct slot_emit_ctx {
+    struct daemon *d;
+    int slot;
+};
+
+static void slot_sink_emit(void *ctx, uint16_t type, uint16_t code,
+                           int32_t value)
+{
+    struct slot_emit_ctx *sc = ctx;
+    int fd;
+
+    if (!sc || !sc->d || sc->slot < 0 || sc->slot >= FUSION_MAX_SLOTS)
+        return;
+    fd = sc->d->fusion_slots[sc->slot].uinput_fd;
+    if (fd < 0)
+        return;
+    emit_event(fd, type, code, value);
+}
+
+static void flush_all_fusion_slots(struct daemon *d)
+{
+    for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
+        if (d->fusion_slots[s].uinput_fd >= 0) {
+            struct slot_emit_ctx ctx = {d, s};
+
+            fusion_flush_slot(&d->fusion, s, slot_sink_emit, &ctx);
+        }
+    }
+}
+
+static void release_all_fusion_slots(struct daemon *d)
+{
+    for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
+        if (d->fusion_slots[s].uinput_fd >= 0) {
+            struct slot_emit_ctx ctx = {d, s};
+
+            fusion_release_slot(&d->fusion, s, slot_sink_emit, &ctx);
+        }
+    }
 }
 
 /* --- external pads and the pointer (#250) ---------------------------------- */
@@ -1122,6 +1217,7 @@ static void pointer_consume_reconcile(struct daemon *d, bool on)
 struct pad_probe {
     struct input_id id;
     char name[FUSION_NAME_MAX];
+    char uniq[64];
     enum fusion_connection connection;
     struct fusion_absinfo absinfo[FUSION_ABS_MAX];
     uint16_t axis_src[FUSION_AXIS_COUNT];
@@ -1130,7 +1226,7 @@ struct pad_probe {
     uint8_t keybits[FUSION_BITS_BYTES(KEY_MAX + 1)];
     uint8_t absbits[FUSION_BITS_BYTES(ABS_MAX + 1)];
     /* What the fusion registry asked for: a mergeable node plus its stable
-     * vendor:product:connection key. */
+     * vendor:product:connection[:uniq] key. */
     struct fusion_node node;
     char key[FUSION_KEY_MAX];
     bool motion_only; /* log only: the node is left on the sensor path */
@@ -1166,6 +1262,9 @@ static bool probe_pad(int fd, struct pad_probe *out)
         return false;
     if (ioctl(fd, EVIOCGNAME(sizeof(out->name)), out->name) <= 0)
         out->name[0] = '\0';
+    if (ioctl(fd, EVIOCGUNIQ(sizeof(out->uniq) - 1), out->uniq) < 0)
+        out->uniq[0] = '\0';
+    out->uniq[sizeof(out->uniq) - 1] = '\0';
     if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybits)), keybits) < 0)
         memset(keybits, 0, sizeof(keybits));
     if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absbits)), absbits) < 0)
@@ -1178,6 +1277,7 @@ static bool probe_pad(int fd, struct pad_probe *out)
     out->node.product = out->id.product;
     out->node.connection = out->connection;
     out->node.name = out->name;
+    out->node.uniq = out->uniq;
     out->node.gamepad =
         fusion_classify(keybits, sizeof(keybits), absbits, sizeof(absbits),
                         props, sizeof(props));
@@ -1402,8 +1502,9 @@ static void pad_scan(struct daemon *d)
             d->pointer_pads[slot].streams_frames = false;
             if (pointer_consume(d))
                 pad_seed(d, slot, false);
-            ah_logf(AH_LOG_INFO, "fusion: pad %s \"%s\" grabbed (%s)",
-                    pad->key, pad->name, writable ? "rw" : "ro");
+            ah_logf(AH_LOG_INFO, "fusion: pad %s \"%s\" grabbed -> P%d (%s)",
+                    pad->key, pad->name, pad->slot + 1,
+                    writable ? "rw" : "ro");
             continue;
         }
 
@@ -1500,42 +1601,44 @@ static bool pad_read(struct daemon *d, int slot)
 
 /* --- force feedback relay ------------------------------------------------- */
 
-static const struct ff_effect *effect_find(const struct daemon *d, int id)
+static const struct ff_effect *effect_find(const struct fusion_uinput_slot *us,
+                                           int id)
 {
     for (int i = 0; i < FUSION_FF_MAX; i++) {
-        if (d->effects[i].used && d->effects[i].id == id)
-            return &d->effects[i].effect;
+        if (us->effects[i].used && us->effects[i].id == id)
+            return &us->effects[i].effect;
     }
     return NULL;
 }
 
 /* Effect ids are per device: a recreated uinput node starts from scratch. */
-static void effects_reset(struct daemon *d)
+static void effects_reset_slot(struct fusion_uinput_slot *us)
 {
-    memset(d->effects, 0, sizeof(d->effects));
+    memset(us->effects, 0, sizeof(us->effects));
 }
 
-static void effect_remember(struct daemon *d, const struct ff_effect *effect)
+static void effect_remember(struct fusion_uinput_slot *us,
+                            const struct ff_effect *effect)
 {
     for (int i = 0; i < FUSION_FF_MAX; i++) {
-        if (d->effects[i].used && d->effects[i].id == effect->id) {
-            d->effects[i].effect = *effect;
+        if (us->effects[i].used && us->effects[i].id == effect->id) {
+            us->effects[i].effect = *effect;
             return;
         }
-        if (!d->effects[i].used) {
-            d->effects[i].used = true;
-            d->effects[i].id = effect->id;
-            d->effects[i].effect = *effect;
+        if (!us->effects[i].used) {
+            us->effects[i].used = true;
+            us->effects[i].id = effect->id;
+            us->effects[i].effect = *effect;
             return;
         }
     }
 }
 
-static void effect_forget(struct daemon *d, int id)
+static void effect_forget(struct fusion_uinput_slot *us, int id)
 {
     for (int i = 0; i < FUSION_FF_MAX; i++) {
-        if (d->effects[i].used && d->effects[i].id == id) {
-            d->effects[i].used = false;
+        if (us->effects[i].used && us->effects[i].id == id) {
+            us->effects[i].used = false;
             return;
         }
     }
@@ -1544,12 +1647,14 @@ static void effect_forget(struct daemon *d, int id)
 /* Upload `src` to one pad the first time a play request arrives, then replay
  * every play/stop with that pad's own effect id.  Any error is logged and the
  * pad skipped: a pad that stopped answering must never stall the input loop. */
-static int pad_effect(struct pad_handle *pad, const struct ff_effect *src)
+static int pad_effect(struct pad_handle *pad, int src_slot,
+                      const struct ff_effect *src)
 {
     struct ff_effect effect;
 
     for (int i = 0; i < FUSION_FF_MAX; i++) {
-        if (pad->ff[i].used && pad->ff[i].src_id == src->id)
+        if (pad->ff[i].used && pad->ff[i].src_slot == src_slot &&
+            pad->ff[i].src_id == src->id)
             return pad->ff[i].pad_id;
     }
     for (int i = 0; i < FUSION_FF_MAX; i++) {
@@ -1563,6 +1668,7 @@ static int pad_effect(struct pad_handle *pad, const struct ff_effect *src)
             return -1;
         }
         pad->ff[i].used = true;
+        pad->ff[i].src_slot = src_slot;
         pad->ff[i].src_id = src->id;
         pad->ff[i].pad_id = effect.id;
         pad->ff[i].effect = effect;
@@ -1571,21 +1677,31 @@ static int pad_effect(struct pad_handle *pad, const struct ff_effect *src)
     return -1;
 }
 
-static void ff_relay(struct daemon *d, int id, int value)
+static void ff_relay(struct daemon *d, int slot, int id, int value)
 {
-    const struct ff_effect *src = effect_find(d, id);
+    const struct fusion_uinput_slot *us;
+    const struct ff_effect *src;
+
+    if (slot < 0 || slot >= FUSION_MAX_SLOTS)
+        return;
+    us = &d->fusion_slots[slot];
+    src = effect_find(us, id);
 
     /* No EV_FF on the device (kernel refused it): nothing to relay. */
-    if (!d->rumble || !src || value < 0)
+    if (!us->rumble || !src || value < 0)
         return;
     for (int i = 0; i < FUSION_MAX_PADS; i++) {
         struct pad_handle *pad = &d->pads[i];
         struct input_event ev;
+        int fidx;
         int pad_id;
 
         if (pad->fd < 0 || !pad->writable)
             continue;
-        pad_id = pad_effect(pad, src);
+        fidx = fusion_pad_index(&d->fusion, pad->key);
+        if (fidx < 0 || d->fusion.pads[fidx].slot != slot)
+            continue;
+        pad_id = pad_effect(pad, slot, src);
         if (pad_id < 0)
             continue;
         memset(&ev, 0, sizeof(ev));
@@ -1599,33 +1715,39 @@ static void ff_relay(struct daemon *d, int id, int value)
 }
 
 /*
- * Read back what the kernel tells the uinput device: effect uploads/erases
- * (EV_UINPUT, only on the uinput fd) and play/stop requests (EV_FF, delivered
- * to the event node; some kernels also mirror them to the uinput fd).
+ * Read back what the kernel tells one virtual fusion uinput device: effect
+ * uploads/erases (EV_UINPUT, only on the uinput fd) and play/stop requests
+ * (EV_FF, delivered to the event node; some kernels also mirror them to the
+ * uinput fd).
  */
-static void drain_self(struct daemon *d, int fd)
+static void drain_self(struct daemon *d, int slot, int fd)
 {
+    struct fusion_uinput_slot *us;
     struct input_event events[32];
     ssize_t n;
+
+    if (slot < 0 || slot >= FUSION_MAX_SLOTS || fd < 0)
+        return;
+    us = &d->fusion_slots[slot];
 
     while ((n = read(fd, events, sizeof(events))) > 0) {
         size_t count = (size_t)n / sizeof(events[0]);
 
         for (size_t i = 0; i < count; i++) {
             if (events[i].type == EV_FF) {
-                ff_relay(d, (int)events[i].code, events[i].value);
+                ff_relay(d, slot, (int)events[i].code, events[i].value);
                 continue;
             }
 #if defined(EV_UINPUT) && defined(UI_BEGIN_FF_UPLOAD) && \
     defined(UI_BEGIN_FF_ERASE)
-            if (events[i].type == EV_UINPUT && fd == d->uinput_fd) {
+            if (events[i].type == EV_UINPUT && fd == us->uinput_fd) {
                 if (events[i].code == UI_FF_UPLOAD) {
                     struct uinput_ff_upload upload;
 
                     memset(&upload, 0, sizeof(upload));
                     upload.request_id = (__u32)events[i].value;
                     if (ioctl(fd, UI_BEGIN_FF_UPLOAD, &upload) == 0) {
-                        effect_remember(d, &upload.effect);
+                        effect_remember(us, &upload.effect);
                         upload.retval = 0;
                         ioctl(fd, UI_END_FF_UPLOAD, &upload);
                     }
@@ -1635,7 +1757,7 @@ static void drain_self(struct daemon *d, int fd)
                     memset(&erase, 0, sizeof(erase));
                     erase.request_id = (__u32)events[i].value;
                     if (ioctl(fd, UI_BEGIN_FF_ERASE, &erase) == 0) {
-                        effect_forget(d, (int)erase.effect_id);
+                        effect_forget(us, (int)erase.effect_id);
                         erase.retval = 0;
                         ioctl(fd, UI_END_FF_ERASE, &erase);
                     }
@@ -1794,9 +1916,14 @@ static void syskey_emit(void *ctx, const struct syskey_action *action, bool down
             int index = fusion_pad_index(&d->fusion, MCU_KEY);
 
             if (index >= 0) {
+                int slot = d->fusion.pads[index].slot;
+                struct slot_emit_ctx ctx = {d, slot};
+
                 fusion_key_event(&d->fusion, index, action->code,
                                  effective ? 1 : 0);
-                fusion_flush(&d->fusion, sink_emit, d);
+                if (!d->grabbed && slot >= 0 && slot < FUSION_MAX_SLOTS &&
+                    d->fusion_slots[slot].uinput_fd >= 0)
+                    fusion_flush_slot(&d->fusion, slot, slot_sink_emit, &ctx);
             }
         } else if (d->uinput_fd >= 0 && !d->grabbed) {
             emit_event(d->uinput_fd, EV_KEY, action->code, effective ? 1 : 0);
@@ -2118,32 +2245,104 @@ static void mcu_parse(struct daemon *d)
 
 /* --- fusion mode transitions ---------------------------------------------- */
 
-/* Fusion on: the uinput device becomes the Xbox pad and every external pad is
- * grabbed and merged.  Fusion off: none of that, exactly the phase 5 device -
- * but with the pointer on, the pads come back grabbed and shadowed (#250).
- * Both directions drop the pads first: their role (merge vs shadow) changes. */
+static void destroy_fusion_slot(struct daemon *d, int slot)
+{
+    struct fusion_uinput_slot *us = &d->fusion_slots[slot];
+
+    if (us->own_fd >= 0) {
+        close(us->own_fd);
+        us->own_fd = -1;
+    }
+    us->own_node[0] = '\0';
+    if (us->uinput_fd >= 0) {
+        if (d->fusion_device && !d->grabbed) {
+            struct slot_emit_ctx ctx = {d, slot};
+
+            fusion_release_slot(&d->fusion, slot, slot_sink_emit, &ctx);
+        }
+        ioctl(us->uinput_fd, UI_DEV_DESTROY);
+        close(us->uinput_fd);
+        us->uinput_fd = -1;
+    }
+    us->rumble = false;
+    us->last_uinput_ms = 0;
+    us->last_self_ms = 0;
+    effects_reset_slot(us);
+}
+
+static void sync_fusion_slots(struct daemon *d)
+{
+    int64_t now = ah_now_ms();
+
+    if (!d->fusion_device) {
+        for (int s = 0; s < FUSION_MAX_SLOTS; s++)
+            destroy_fusion_slot(d, s);
+        return;
+    }
+    for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
+        struct fusion_uinput_slot *us = &d->fusion_slots[s];
+        bool want = (s == 0) || d->fusion.slots[s].active;
+
+        if (want && us->uinput_fd < 0) {
+            if (us->last_uinput_ms == 0 ||
+                now - us->last_uinput_ms >= MCU_OPEN_MS) {
+                us->last_uinput_ms = now;
+                us->uinput_fd = create_fusion_uinput(d, s);
+                if (us->uinput_fd >= 0) {
+                    effects_reset_slot(us);
+                    fusion_reset_slot_reported(&d->fusion, s);
+                    us->own_fd = open_self_node_for_slot(d, s);
+                    us->last_self_ms = now;
+                    if (!d->grabbed) {
+                        struct slot_emit_ctx ctx = {d, s};
+
+                        fusion_flush_slot(&d->fusion, s, slot_sink_emit, &ctx);
+                    }
+                }
+            }
+        } else if (!want && us->uinput_fd >= 0) {
+            destroy_fusion_slot(d, s);
+            ah_logf(AH_LOG_INFO, "fusion: P%d virtual controller removed",
+                    s + 1);
+        } else if (want && us->uinput_fd >= 0 && us->own_fd < 0 &&
+                   now - us->last_self_ms >= SELF_NODE_MS) {
+            us->last_self_ms = now;
+            us->own_fd = open_self_node_for_slot(d, s);
+        }
+    }
+}
+
+static bool primary_uinput_ready(const struct daemon *d)
+{
+    return d->fusion_device ? (d->fusion_slots[0].uinput_fd >= 0)
+                            : (d->uinput_fd >= 0);
+}
+
+/* Fusion on: virtual Xbox slots P1..P4 are used and every external pad is
+ * grabbed and routed into its slot.  Fusion off: none of that, exactly the
+ * phase 5 device - but with the pointer on, the pads come back grabbed and
+ * shadowed (#250). */
 static void apply_fusion_mode(struct daemon *d, bool on)
 {
-    /* Release what the old device still shows before it is destroyed. */
+    /* Release what the old device(s) still show before they are destroyed. */
     if (d->fusion_device && !d->grabbed)
-        fusion_release(&d->fusion, sink_emit, d);
+        release_all_fusion_slots(d);
     else if (!d->fusion_device && !d->grabbed)
         mcu_release(d);
 
     pad_drop_all(d);
     fusion_clear_pads(&d->fusion);
-    if (d->own_fd >= 0) {
-        close(d->own_fd);
-        d->own_fd = -1;
-    }
+
+    for (int s = 0; s < FUSION_MAX_SLOTS; s++)
+        destroy_fusion_slot(d, s);
+
     if (d->uinput_fd >= 0) {
         ioctl(d->uinput_fd, UI_DEV_DESTROY);
         close(d->uinput_fd);
         d->uinput_fd = -1;
     }
-    d->uinput_fd = create_uinput(d, on);
+
     d->fusion_device = on;
-    effects_reset(d);
     d->prev_keys = 0;
     d->prev_l2_btn = false;
     d->prev_r2_btn = false;
@@ -2152,20 +2351,31 @@ static void apply_fusion_mode(struct daemon *d, bool on)
     for (int i = 0; i < AXIS_COUNT; i++)
         d->prev_axes[i] = INT_MIN;
     fusion_reset_reported(&d->fusion);
-    if (d->uinput_fd < 0) {
-        ah_logf(AH_LOG_ERROR,
-                "fusion %s: uinput device unavailable, retrying",
-                on ? "ON" : "OFF");
-        return;
-    }
+
     if (on) {
-        d->own_fd = open_self_node();
+        d->fusion.slots[0].active = true;
+        d->fusion_slots[0].last_uinput_ms = ah_now_ms();
+        d->fusion_slots[0].uinput_fd = create_fusion_uinput(d, 0);
+        if (d->fusion_slots[0].uinput_fd < 0) {
+            ah_logf(AH_LOG_ERROR,
+                    "fusion ON: uinput device unavailable, retrying");
+            return;
+        }
+        d->fusion_slots[0].own_fd = open_self_node_for_slot(d, 0);
+        d->fusion_slots[0].last_self_ms = ah_now_ms();
         fusion_pad_add(&d->fusion, MCU_KEY, "RP5 internal (MCU)",
                        FUSION_CONN_MCU, ah_now_ms());
         pad_scan(d);
+        sync_fusion_slots(d);
         ah_logf(AH_LOG_INFO, "fusion ON: %d pad(s) merged",
                 d->fusion.pad_count);
     } else {
+        d->uinput_fd = create_phase5_uinput(d);
+        if (d->uinput_fd < 0) {
+            ah_logf(AH_LOG_ERROR,
+                    "fusion OFF: uinput device unavailable, retrying");
+            return;
+        }
         ah_logf(AH_LOG_INFO, "fusion OFF: physical pads visible again");
         if (pads_wanted(d))
             pad_scan(d); /* the pointer re-attaches them as shadows */
@@ -2174,10 +2384,11 @@ static void apply_fusion_mode(struct daemon *d, bool on)
 
 static void fusion_rescan(struct daemon *d)
 {
-    if (d->uinput_fd < 0 || !d->fusion.enabled)
+    if (!primary_uinput_ready(d) || !d->fusion.enabled)
         return;
     fusion_check_missing(d);
     pad_scan(d);
+    sync_fusion_slots(d);
     ah_logf(AH_LOG_INFO, "fusion: rescan, %d pad(s)", d->fusion.pad_count);
 }
 
@@ -2196,7 +2407,7 @@ static void sync_grab(struct daemon *d)
         return;
     if (now) {
         if (d->fusion_device)
-            fusion_release(&d->fusion, sink_emit, d);
+            release_all_fusion_slots(d);
         else
             mcu_release(d);
         /* Still allowed to emit: d->grabbed flips after this.  GRAB ON must not
@@ -2227,16 +2438,7 @@ static void sync_grab(struct daemon *d)
 }
 
 /*
- * Apply a live pointer switch change (#131, #250).  A switch is a hard reset
- * for input: every button held on the gamepad and on the pointer is released
- * from every source (the next MCU frame re-reports the physical state), the
- * pointers' velocity/fraction/scroll state is dropped, and the pointer uinput
- * device is created or destroyed - so with the switch off there is no mouse
- * device at all.  With fusion off the pads opened for the pointer are
- * dropped again (ungrabbed, closed, shadows destroyed); with fusion on the
- * merged pads' consumed inputs are zeroed in the registry, and re-seeded
- * from the pads on the way off.  A property change is never suppressed by
- * GRAB: while grabbed everything here happens silently.
+ * Apply a live pointer switch change (#131, #250).
  */
 static void apply_pointer_switch(struct daemon *d)
 {
@@ -2244,7 +2446,7 @@ static void apply_pointer_switch(struct daemon *d)
 
     if (!d->grabbed) {
         if (d->fusion_device)
-            fusion_release(&d->fusion, sink_emit, d);
+            release_all_fusion_slots(d);
         else
             mcu_release(d);
         pointer_release(&d->pointer, pointer_emit, d, &d->pointer_shared);
@@ -2390,15 +2592,33 @@ static void uinput_retry(struct daemon *d)
 {
     int64_t now = ah_now_ms();
 
+    if (d->fusion_device) {
+        if (d->fusion_slots[0].uinput_fd >= 0 ||
+            now - d->fusion_slots[0].last_uinput_ms < MCU_OPEN_MS)
+            return;
+        d->fusion_slots[0].last_uinput_ms = now;
+        d->fusion_slots[0].uinput_fd = create_fusion_uinput(d, 0);
+        if (d->fusion_slots[0].uinput_fd < 0)
+            return;
+        effects_reset_slot(&d->fusion_slots[0]);
+        fusion_reset_reported(&d->fusion);
+        d->fusion.slots[0].active = true;
+        d->fusion_slots[0].own_fd = open_self_node_for_slot(d, 0);
+        d->fusion_slots[0].last_self_ms = now;
+        if (fusion_pad_index(&d->fusion, MCU_KEY) < 0)
+            fusion_pad_add(&d->fusion, MCU_KEY, "RP5 internal (MCU)",
+                           FUSION_CONN_MCU, now);
+        pad_scan(d);
+        sync_fusion_slots(d);
+        return;
+    }
+
     if (d->uinput_fd >= 0 || now - d->last_uinput_ms < MCU_OPEN_MS)
         return;
     d->last_uinput_ms = now;
-    d->uinput_fd = create_uinput(d, d->fusion.enabled);
+    d->uinput_fd = create_phase5_uinput(d);
     if (d->uinput_fd < 0)
         return;
-    d->fusion_device = d->fusion.enabled;
-    effects_reset(d);
-    fusion_reset_reported(&d->fusion);
     d->prev_keys = 0;
     d->prev_l2_btn = false;
     d->prev_r2_btn = false;
@@ -2406,16 +2626,6 @@ static void uinput_retry(struct daemon *d)
     d->mcu_r2_digital = false;
     for (int i = 0; i < AXIS_COUNT; i++)
         d->prev_axes[i] = INT_MIN;
-    if (d->own_fd >= 0) {
-        close(d->own_fd);
-        d->own_fd = -1;
-    }
-    if (d->fusion.enabled) {
-        d->own_fd = open_self_node();
-        fusion_pad_add(&d->fusion, MCU_KEY, "RP5 internal (MCU)",
-                       FUSION_CONN_MCU, now);
-        pad_scan(d);
-    }
 }
 
 static void mcu_connect(struct daemon *d)
@@ -2502,8 +2712,8 @@ static void daemon_tick(struct daemon *d)
         fusion_settings_read(&d->fusion);
         if (trigger_mode_read(&d->trigger_mode)) {
             fusion_set_trigger_mode(&d->fusion, d->trigger_mode.mode);
-            if (d->fusion_device && d->uinput_fd >= 0 && !d->grabbed) {
-                fusion_flush(&d->fusion, sink_emit, d);
+            if (d->fusion_device && primary_uinput_ready(d) && !d->grabbed) {
+                flush_all_fusion_slots(d);
             } else if (!d->fusion_device && d->uinput_fd >= 0 && !d->grabbed) {
                 bool changed = false;
 
@@ -2574,7 +2784,7 @@ static void daemon_tick(struct daemon *d)
         }
     }
 
-    if (d->uinput_fd >= 0 && d->fusion.enabled != d->fusion_device)
+    if (primary_uinput_ready(d) && d->fusion.enabled != d->fusion_device)
         apply_fusion_mode(d, d->fusion.enabled);
 
     if (d->fusion.enabled) {
@@ -2582,23 +2792,18 @@ static void daemon_tick(struct daemon *d)
             d->fusion.rescan = false;
             fusion_rescan(d);
         }
-        if (d->uinput_fd >= 0 &&
+        if (primary_uinput_ready(d) &&
             (d->last_scan_ms == 0 || now - d->last_scan_ms >= FUSION_SCAN_MS)) {
             int merged = d->fusion.pad_count;
 
             d->last_scan_ms = now;
             fusion_check_missing(d);
             pad_scan(d);
-            /* Log the result only when it changed: a 2 s tick must not fill
-             * logcat, but a pad that appears or disappears must be visible. */
             if (d->fusion.pad_count != merged)
                 ah_logf(AH_LOG_INFO, "fusion: scan: %d pad(s) merged",
                         d->fusion.pad_count);
         }
-        if (d->own_fd < 0 && now - d->last_self_ms >= SELF_NODE_MS) {
-            d->last_self_ms = now;
-            d->own_fd = open_self_node();
-        }
+        sync_fusion_slots(d);
     } else if (d->pointer.on) {
         /* Pointer-only mode: the same 2 s / hotplug cadence, attaching and
          * re-attaching shadow pads while the pointer device exists. */
@@ -2638,11 +2843,15 @@ int main(void)
     struct sigaction sa;
 
     memset(&d, 0, sizeof(d));
-    d.mcu_fd = d.uinput_fd = d.pointer_fd = d.own_fd = d.notify_fd = -1;
+    d.mcu_fd = d.uinput_fd = d.pointer_fd = d.notify_fd = -1;
     d.syskey_fd = -1;
     for (int i = 0; i < FUSION_MAX_PADS; i++) {
         d.pads[i].fd = -1;
         d.pads[i].shadow_fd = -1;
+    }
+    for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
+        d.fusion_slots[s].uinput_fd = -1;
+        d.fusion_slots[s].own_fd = -1;
     }
 
     memset(&sa, 0, sizeof(sa));
@@ -2658,6 +2867,7 @@ int main(void)
     input_reload_calibration(&d.ctx);
 
     fusion_defaults(&d.fusion);
+    fusion_config_load(&d.fusion);
     fusion_settings_read(&d.fusion);
     trigger_mode_defaults(&d.trigger_mode);
     trigger_mode_read(&d.trigger_mode);
@@ -2684,18 +2894,25 @@ int main(void)
 
     /* The uinput node exists on every boot, but retry rather than exit if we
      * happen to race ueventd; init's crash backoff could be minutes. */
-    while (g_running && d.uinput_fd < 0) {
-        d.last_uinput_ms = ah_now_ms();
-        d.uinput_fd = create_uinput(&d, d.fusion.enabled);
-        if (d.uinput_fd < 0) {
+    d.fusion_device = d.fusion.enabled;
+    while (g_running && !primary_uinput_ready(&d)) {
+        int64_t now = ah_now_ms();
+
+        if (d.fusion_device) {
+            d.fusion_slots[0].last_uinput_ms = now;
+            d.fusion_slots[0].uinput_fd = create_fusion_uinput(&d, 0);
+        } else {
+            d.last_uinput_ms = now;
+            d.uinput_fd = create_phase5_uinput(&d);
+        }
+        if (!primary_uinput_ready(&d)) {
             retry_calibration(&d.ctx, &d.cal_retries, &d.last_cal_ms);
             control_wait(d.control, 1000);
         }
     }
-    if (d.uinput_fd < 0)
+    if (!primary_uinput_ready(&d))
         return 1;
     d.syskey_fd = create_syskey_uinput(&d);
-    d.fusion_device = d.fusion.enabled;
     fusion_reset_reported(&d.fusion);
     for (int i = 0; i < AXIS_COUNT; i++)
         d.prev_axes[i] = INT_MIN;
@@ -2709,10 +2926,13 @@ int main(void)
     /* The shadow pads attach after the pointer device exists: consuming for a
      * pointer that is not there is what pads must never lose inputs to. */
     if (d.fusion.enabled) {
-        d.own_fd = open_self_node();
+        d.fusion.slots[0].active = true;
+        d.fusion_slots[0].own_fd = open_self_node_for_slot(&d, 0);
+        d.fusion_slots[0].last_self_ms = ah_now_ms();
         fusion_pad_add(&d.fusion, MCU_KEY, "RP5 internal (MCU)",
                        FUSION_CONN_MCU, ah_now_ms());
         pad_scan(&d);
+        sync_fusion_slots(&d);
     } else if (pads_wanted(&d)) {
         pad_scan(&d); /* pointer on: attach the shadow pads from the start */
     }
@@ -2729,11 +2949,12 @@ int main(void)
      * always answer (#70).
      */
     while (g_running) {
-        struct pollfd fds[4 + FUSION_MAX_PADS + CONTROL_MAX_CLIENTS + 1];
+        struct pollfd fds[4 + (2 * FUSION_MAX_SLOTS) + FUSION_MAX_PADS +
+                          CONTROL_MAX_CLIENTS + 1];
         int idx_mcu = -1;
         int idx_notify = -1;
-        int idx_own = -1;
-        int idx_uinput = -1;
+        int idx_own[FUSION_MAX_SLOTS];
+        int idx_uinput[FUSION_MAX_SLOTS];
         int idx_pad[FUSION_MAX_PADS];
         int control_start;
         int nfds = 0;
@@ -2742,6 +2963,10 @@ int main(void)
 
         daemon_tick(&d);
 
+        for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
+            idx_own[s] = -1;
+            idx_uinput[s] = -1;
+        }
         for (int i = 0; i < FUSION_MAX_PADS; i++)
             idx_pad[i] = -1;
         memset(fds, 0, sizeof(fds));
@@ -2756,15 +2981,19 @@ int main(void)
             fds[nfds].fd = d.notify_fd;
             fds[nfds++].events = POLLIN;
         }
-        if (d.own_fd >= 0) {
-            idx_own = nfds;
-            fds[nfds].fd = d.own_fd;
-            fds[nfds++].events = POLLIN;
-        }
-        if (d.fusion_device && d.uinput_fd >= 0) {
-            idx_uinput = nfds;
-            fds[nfds].fd = d.uinput_fd;
-            fds[nfds++].events = POLLIN;
+        if (d.fusion_device) {
+            for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
+                if (d.fusion_slots[s].own_fd >= 0) {
+                    idx_own[s] = nfds;
+                    fds[nfds].fd = d.fusion_slots[s].own_fd;
+                    fds[nfds++].events = POLLIN;
+                }
+                if (d.fusion_slots[s].uinput_fd >= 0) {
+                    idx_uinput[s] = nfds;
+                    fds[nfds].fd = d.fusion_slots[s].uinput_fd;
+                    fds[nfds++].events = POLLIN;
+                }
+            }
         }
         for (int i = 0; i < FUSION_MAX_PADS; i++) {
             if (d.pads[i].fd < 0)
@@ -2807,21 +3036,26 @@ int main(void)
 
         if (idx_notify >= 0 && (fds[idx_notify].revents & POLLIN))
             drain_inotify(&d);
-        if (idx_own >= 0) {
-            if (fds[idx_own].revents & POLLIN)
-                drain_self(&d, d.own_fd);
-            if (fds[idx_own].revents & (POLLHUP | POLLERR | POLLNVAL)) {
-                close(d.own_fd);
-                d.own_fd = -1;
+        for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
+            if (idx_own[s] >= 0) {
+                if (fds[idx_own[s]].revents & POLLIN)
+                    drain_self(&d, s, d.fusion_slots[s].own_fd);
+                if (fds[idx_own[s]].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+                    close(d.fusion_slots[s].own_fd);
+                    d.fusion_slots[s].own_fd = -1;
+                    d.fusion_slots[s].own_node[0] = '\0';
+                }
             }
-        }
-        if (idx_uinput >= 0) {
-            if (fds[idx_uinput].revents & POLLIN)
-                drain_self(&d, d.uinput_fd);
-            if (fds[idx_uinput].revents & (POLLHUP | POLLERR | POLLNVAL)) {
-                ah_logf(AH_LOG_ERROR, "uinput device error, recreating");
-                close(d.uinput_fd);
-                d.uinput_fd = -1;
+            if (idx_uinput[s] >= 0) {
+                if (fds[idx_uinput[s]].revents & POLLIN)
+                    drain_self(&d, s, d.fusion_slots[s].uinput_fd);
+                if (fds[idx_uinput[s]].revents &
+                    (POLLHUP | POLLERR | POLLNVAL)) {
+                    ah_logf(AH_LOG_ERROR,
+                            "uinput P%d device error, recreating", s + 1);
+                    close(d.fusion_slots[s].uinput_fd);
+                    d.fusion_slots[s].uinput_fd = -1;
+                }
             }
         }
 
@@ -2880,22 +3114,25 @@ int main(void)
                 pad_drop(&d, i, "read error");
         }
 
-        if (nfds > control_start)
+        if (nfds > control_start) {
             control_dispatch(d.control, fds + control_start,
                              nfds - control_start);
+            if (d.fusion_device && d.fusion.enabled)
+                sync_fusion_slots(&d);
+        }
 
-        /* Deltas only, one SYN per batch; suppressed while a tester owns
-         * GRAB ON. */
-        if (d.fusion_device && d.uinput_fd >= 0 && !d.grabbed)
-            fusion_flush(&d.fusion, sink_emit, &d);
+        /* Deltas only, one SYN per batch per slot; suppressed while a tester
+         * owns GRAB ON. */
+        if (d.fusion_device && !d.grabbed)
+            flush_all_fusion_slots(&d);
     }
 
     ah_logf(AH_LOG_INFO, "stopping");
-    if (d.uinput_fd >= 0) {
-        if (d.fusion_device && !d.grabbed)
-            fusion_release(&d.fusion, sink_emit, &d);
-        else
-            mcu_release(&d);
+    if (d.fusion_device) {
+        if (!d.grabbed)
+            release_all_fusion_slots(&d);
+    } else if (d.uinput_fd >= 0) {
+        mcu_release(&d);
     }
     /* No stuck mouse button when the daemon restarts, from any source. */
     pointer_release(&d.pointer, d.grabbed ? NULL : pointer_emit, &d,
@@ -2906,10 +3143,10 @@ int main(void)
     pointer_destroy(&d);
     pad_drop_all(&d);
     control_destroy(d.control);
-    if (d.own_fd >= 0)
-        close(d.own_fd);
     if (d.notify_fd >= 0)
         close(d.notify_fd);
+    for (int s = 0; s < FUSION_MAX_SLOTS; s++)
+        destroy_fusion_slot(&d, s);
     if (d.uinput_fd >= 0) {
         ioctl(d.uinput_fd, UI_DEV_DESTROY);
         close(d.uinput_fd);

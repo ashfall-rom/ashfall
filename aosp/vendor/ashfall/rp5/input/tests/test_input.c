@@ -928,17 +928,18 @@ static void test_fusion_button_union(void)
     int usb;
     int bt;
 
+    /* Same-slot merge: MCU + external pad on P1 share buttons/union. */
     fusion_defaults(&fs);
-    usb = fusion_pad_index(&fs, "0b05:1b21:usb");
+    usb = fusion_pad_index(&fs, "2020:3001:mcu");
     CHECK_EQ(usb, -1);
-    CHECK(fusion_pad_add(&fs, "0b05:1b21:usb", "8BitDo USB", FUSION_CONN_USB,
+    CHECK(fusion_pad_add(&fs, "2020:3001:mcu", "RP5 MCU", FUSION_CONN_MCU,
                          1000) != NULL);
     CHECK(fusion_pad_add(&fs, "0b05:1b21:bt", "8BitDo BT", FUSION_CONN_BT,
                          1000) != NULL);
     CHECK_EQ(fs.pad_count, 2);
     flush_prime(&fs);
 
-    usb = fusion_pad_index(&fs, "0b05:1b21:usb");
+    usb = fusion_pad_index(&fs, "2020:3001:mcu");
     bt = fusion_pad_index(&fs, "0b05:1b21:bt");
     CHECK(usb >= 0);
     CHECK(bt >= 0);
@@ -977,10 +978,10 @@ static void test_fusion_axis_resolution(void)
     int p1;
 
     fusion_defaults(&fs);
-    fusion_pad_add(&fs, "0b05:1b21:usb", "pad 0", FUSION_CONN_USB, 1000);
+    fusion_pad_add(&fs, "2020:3001:mcu", "pad 0", FUSION_CONN_MCU, 1000);
     fusion_pad_add(&fs, "0b05:1b21:bt", "pad 1", FUSION_CONN_BT, 1000);
     flush_prime(&fs);
-    p0 = fusion_pad_index(&fs, "0b05:1b21:usb");
+    p0 = fusion_pad_index(&fs, "2020:3001:mcu");
     p1 = fusion_pad_index(&fs, "0b05:1b21:bt");
 
     /* Most recent non-resting value wins. */
@@ -1193,9 +1194,9 @@ static void test_fusion_consume_rules(void)
     int b;
 
     fusion_defaults(&fs);
-    fusion_pad_add(&fs, "045e:0b12:usb", "pad A", FUSION_CONN_USB, 1000);
+    fusion_pad_add(&fs, "2020:3001:mcu", "pad A", FUSION_CONN_MCU, 1000);
     fusion_pad_add(&fs, "054c:05c4:bt", "pad B", FUSION_CONN_BT, 1001);
-    a = fusion_pad_index(&fs, "045e:0b12:usb");
+    a = fusion_pad_index(&fs, "2020:3001:mcu");
     b = fusion_pad_index(&fs, "054c:05c4:bt");
     CHECK(a >= 0 && b >= 0);
 
@@ -1532,6 +1533,7 @@ struct uinput_fake {
     struct uinput_call calls[CALL_MAX];
     int call_count;
     struct uinput_setup setup;
+    char phys[64];
     int creates;
     struct uinput_abs_setup abs_setups[ABS_MAX + 1];
     int abs_setup_count;
@@ -1585,6 +1587,12 @@ static int fake_ioctl(void *ctx, int fd, unsigned long request,
         memcpy(&fake->setup, (const void *)(uintptr_t)arg,
                sizeof(fake->setup));
         return 0;
+#ifdef UI_SET_PHYS
+    case UI_SET_PHYS:
+        snprintf(fake->phys, sizeof(fake->phys), "%s",
+                 (const char *)(uintptr_t)arg);
+        return 0;
+#endif
     case UI_ABS_SETUP:
         if (fake->abs_setup_count <= ABS_MAX) {
             memcpy(&fake->abs_setups[fake->abs_setup_count++],
@@ -2993,11 +3001,15 @@ static void test_screen_state(void)
 
     setenv("debug.tracing.screen_state", "1", 1);
     CHECK(!input_mcu_wanted());
-    setenv("persist.ashfall.dock.internal_gamepad", "1", 1);
-    CHECK(!input_mcu_wanted());
+    /* Docked with internal screen off keeps the MCU active by default (#299). */
     setenv("ashfall.ui.dock_active", "1", 1);
     CHECK(input_mcu_wanted());
+    setenv("persist.ashfall.dock.internal_gamepad", "1", 1);
+    CHECK(input_mcu_wanted());
     setenv("persist.ashfall.dock.internal_gamepad", "0", 1);
+    CHECK(!input_mcu_wanted());
+    unsetenv("ashfall.ui.dock_active");
+    setenv("persist.ashfall.dock.internal_gamepad", "1", 1);
     CHECK(!input_mcu_wanted());
 
     unsetenv("debug.tracing.screen_state");
@@ -3215,6 +3227,299 @@ static void test_fusion_trigger_mode(void)
     CHECK(!has_event(&cap, EV_KEY, BTN_TL2, 1));
 }
 
+/* --- #299: multi-player virtual slots (P1..P4) --------------------------- */
+
+static void flush_slot_into(struct fusion_state *fs, int slot,
+                            struct captured *cap)
+{
+    memset(cap, 0, sizeof(*cap));
+    fusion_flush_slot(fs, slot, capture, cap);
+}
+
+static void test_uinput_phys_and_slots(void)
+{
+    struct uinput_dev_spec spec;
+    struct uinput_dev_ops ops;
+    struct uinput_fake fake;
+    bool rumble = false;
+
+    CHECK(strcmp(fusion_slot_name(0), "AshFall Fusion Controller") == 0);
+    CHECK(strcmp(fusion_slot_name(1), "AshFall Fusion Controller P2") == 0);
+    CHECK(strcmp(fusion_slot_name(2), "AshFall Fusion Controller P3") == 0);
+    CHECK(strcmp(fusion_slot_name(3), "AshFall Fusion Controller P4") == 0);
+    CHECK(strcmp(fusion_slot_phys(0), "ashfall/fusion/p1") == 0);
+    CHECK(strcmp(fusion_slot_phys(3), "ashfall/fusion/p4") == 0);
+
+    for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
+        CHECK(fusion_is_self(FUSION_VID, FUSION_PID, fusion_slot_name(s)));
+    }
+
+    fake_init(&fake, &ops);
+    fusion_spec(&spec);
+    spec.name = fusion_slot_name(1);
+    spec.phys = fusion_slot_phys(1);
+    CHECK(uinput_dev_create(&ops, &spec, &rumble) >= 0);
+    CHECK(strcmp(fake.setup.name, "AshFall Fusion Controller P2") == 0);
+    CHECK(strcmp(fake.phys, "ashfall/fusion/p2") == 0);
+#ifdef UI_SET_PHYS
+    CHECK(call_index(&fake, UI_SET_PHYS) >= 0);
+    CHECK(call_index(&fake, UI_SET_PHYS) < call_index(&fake, UI_DEV_CREATE));
+#endif
+}
+
+static void test_fusion_uniq_keys(void)
+{
+    struct fusion_node n1;
+    struct fusion_node n2;
+    char k1[FUSION_KEY_MAX];
+    char k2[FUSION_KEY_MAX];
+
+    memset(&n1, 0, sizeof(n1));
+    n1.vendor = 0x2dc8;
+    n1.product = 0x3106;
+    n1.connection = FUSION_CONN_BT;
+    n1.name = "8BitDo Ultimate 2C";
+    n1.gamepad = true;
+    n2 = n1;
+
+    /* Empty or all-zero uniq stays legacy vendor:product:conn. */
+    n1.uniq = "";
+    n2.uniq = "00:00:00:00:00:00";
+    CHECK(fusion_node_mergeable(&n1, k1, sizeof(k1)));
+    CHECK(fusion_node_mergeable(&n2, k2, sizeof(k2)));
+    CHECK(strcmp(k1, "2dc8:3106:bt") == 0);
+    CHECK(strcmp(k2, "2dc8:3106:bt") == 0);
+
+    /* Distinct hardware EVIOCGUNIQ strings produce distinct persistent keys. */
+    n1.uniq = "aa:bb:cc:dd:ee:01";
+    n2.uniq = "aa:bb:cc:dd:ee:02";
+    CHECK(fusion_node_mergeable(&n1, k1, sizeof(k1)));
+    CHECK(fusion_node_mergeable(&n2, k2, sizeof(k2)));
+    CHECK(strncmp(k1, "2dc8:3106:bt:", 13) == 0);
+    CHECK(strncmp(k2, "2dc8:3106:bt:", 13) == 0);
+    CHECK(strcmp(k1, k2) != 0);
+}
+
+static void test_fusion_multiplayer_slots(void)
+{
+    struct fusion_state fs;
+    struct captured cap;
+    struct fusion_pad *mcu;
+    struct fusion_pad *p1_ext;
+    struct fusion_pad *p2_ext;
+    struct fusion_pad *p3_ext;
+    struct fusion_pad *p4_ext;
+
+    fusion_defaults(&fs);
+    fs.enabled = true;
+
+    /* 0 or 1 external pad + MCU -> only P1 active; MCU + Ext #1 share P1. */
+    mcu = fusion_pad_add(&fs, "2020:3001:mcu", "RP5 internal (MCU)",
+                         FUSION_CONN_MCU, 1000);
+    CHECK(mcu != NULL);
+    CHECK_EQ(mcu->slot, 0);
+    CHECK(fs.slots[0].active);
+    CHECK(!fs.slots[1].active);
+
+    p1_ext = fusion_pad_add(&fs, "2dc8:3106:bt:11111111", "Pad 1",
+                            FUSION_CONN_BT, 1000);
+    CHECK(p1_ext != NULL);
+    CHECK_EQ(p1_ext->slot, 0);
+    CHECK(!fs.slots[1].active);
+
+    /* 2..4 external pads dynamically create P2..P4. */
+    p2_ext = fusion_pad_add(&fs, "2dc8:3106:bt:22222222", "Pad 2",
+                            FUSION_CONN_BT, 1000);
+    p3_ext = fusion_pad_add(&fs, "057e:2009:usb", "Pad 3", FUSION_CONN_USB,
+                            1000);
+    p4_ext = fusion_pad_add(&fs, "054c:0ce6:bt", "Pad 4", FUSION_CONN_BT, 1000);
+    CHECK(p2_ext != NULL && p3_ext != NULL && p4_ext != NULL);
+    CHECK_EQ(p2_ext->slot, 1);
+    CHECK_EQ(p3_ext->slot, 2);
+    CHECK_EQ(p4_ext->slot, 3);
+    CHECK(fs.slots[1].active && fs.slots[2].active && fs.slots[3].active);
+
+    /* Isolation & system-key restriction: P2 button/axis only hits P2, and
+     * KEY_HOMEPAGE/KEY_BACK on P2 are dropped. */
+    for (int s = 0; s < FUSION_MAX_SLOTS; s++)
+        flush_slot_into(&fs, s, &cap);
+    fusion_key_event(&fs, fusion_pad_index(&fs, p2_ext->key), BTN_A, 1);
+    fusion_key_event(&fs, fusion_pad_index(&fs, p2_ext->key), KEY_HOMEPAGE, 1);
+    fusion_abs_event(&fs, fusion_pad_index(&fs, p2_ext->key), FUSION_AXIS_LX,
+                     15000, 1010);
+    flush_slot_into(&fs, 0, &cap);
+    CHECK_EQ(cap.count, 0);
+    flush_slot_into(&fs, 1, &cap);
+    CHECK(has_event(&cap, EV_KEY, BTN_A, 1));
+    CHECK(!has_event(&cap, EV_KEY, KEY_HOMEPAGE, 1));
+    CHECK(has_event(&cap, EV_ABS, ABS_X, 15000));
+
+    /* P1 keeps KEY_HOMEPAGE. */
+    fusion_key_event(&fs, fusion_pad_index(&fs, p1_ext->key), KEY_HOMEPAGE, 1);
+    flush_slot_into(&fs, 0, &cap);
+    CHECK(has_event(&cap, EV_KEY, KEY_HOMEPAGE, 1));
+
+    /* Warm slots: disconnecting P2 releases its inputs and keeps P2 warm. */
+    CHECK(fusion_pad_remove(&fs, "2dc8:3106:bt:22222222"));
+    CHECK(fs.slots[1].active);
+    CHECK(fusion_slot_is_warm(&fs, 1));
+    flush_slot_into(&fs, 1, &cap);
+    CHECK(has_event(&cap, EV_KEY, BTN_A, 0));
+    CHECK(has_event(&cap, EV_ABS, ABS_X, 0));
+
+    /* Disconnect P3 too, then reconnect P3 first: P3 must reclaim P3 (not P2). */
+    CHECK(fusion_pad_remove(&fs, "057e:2009:usb"));
+    CHECK(fusion_slot_is_warm(&fs, 2));
+    p3_ext = fusion_pad_add(&fs, "057e:2009:usb", "Pad 3", FUSION_CONN_USB,
+                            2000);
+    CHECK_EQ(p3_ext->slot, 2);
+    CHECK(fusion_slot_is_warm(&fs, 1));
+
+    /* Clearing idle slots drops warm P2 while keeping P3 & P4 alive. */
+    CHECK_EQ(fusion_clear_idle_slots(&fs), 1);
+    CHECK(!fs.slots[1].active);
+    CHECK(fs.slots[2].active && fs.slots[3].active);
+
+    /* Re-add P2 -> takes lowest vacant slot (P2). */
+    p2_ext = fusion_pad_add(&fs, "2dc8:3106:bt:22222222", "Pad 2",
+                            FUSION_CONN_BT, 2100);
+    CHECK_EQ(p2_ext->slot, 1);
+
+    /* Remove P3 and P4, clear idle, then test Separate Built-in mode. */
+    fusion_pad_remove(&fs, "057e:2009:usb");
+    fusion_pad_remove(&fs, "054c:0ce6:bt");
+    fusion_pad_remove(&fs, "2dc8:3106:bt:22222222");
+    fusion_clear_idle_slots(&fs);
+    CHECK_EQ(fusion_pad_index(&fs, "2dc8:3106:bt:11111111"), 1);
+    CHECK_EQ(fs.pads[fusion_pad_index(&fs, "2dc8:3106:bt:11111111")].slot, 0);
+
+    /* Turning Separate Built-in ON moves Ext #1 from P1 to P2. */
+    fusion_set_separate_builtin(&fs, true);
+    CHECK_EQ(fs.pads[fusion_pad_index(&fs, "2020:3001:mcu")].slot, 0);
+    CHECK_EQ(fs.pads[fusion_pad_index(&fs, "2dc8:3106:bt:11111111")].slot, 1);
+    CHECK(fs.slots[1].active);
+
+    /* Turning Separate Built-in OFF moves Ext #1 back to P1 and clears P2. */
+    fusion_set_separate_builtin(&fs, false);
+    CHECK_EQ(fs.pads[fusion_pad_index(&fs, "2dc8:3106:bt:11111111")].slot, 0);
+    CHECK(!fs.slots[1].active);
+
+    /* Manual slot pinning / swapping. */
+    p2_ext = fusion_pad_add(&fs, "2dc8:3106:bt:22222222", "Pad 2",
+                            FUSION_CONN_BT, 2200);
+    CHECK_EQ(p2_ext->slot, 1);
+    CHECK(fusion_set_pad_slot(&fs, "2dc8:3106:bt:22222222", 1));
+    CHECK_EQ(fs.pads[fusion_pad_index(&fs, "2dc8:3106:bt:22222222")].slot, 0);
+    CHECK(fs.pads[fusion_pad_index(&fs, "2dc8:3106:bt:22222222")].pinned);
+    CHECK_EQ(fs.pads[fusion_pad_index(&fs, "2dc8:3106:bt:11111111")].slot, 1);
+
+    CHECK(fusion_swap_pads(&fs, "2dc8:3106:bt:22222222",
+                           "2dc8:3106:bt:11111111"));
+    CHECK_EQ(fs.pads[fusion_pad_index(&fs, "2dc8:3106:bt:22222222")].slot, 1);
+    CHECK_EQ(fs.pads[fusion_pad_index(&fs, "2dc8:3106:bt:11111111")].slot, 0);
+
+    CHECK(fusion_set_pad_slot(&fs, "2dc8:3106:bt:22222222", FUSION_SLOT_AUTO));
+    CHECK(!fs.pads[fusion_pad_index(&fs, "2dc8:3106:bt:22222222")].pinned);
+}
+
+static void test_fusion_config_file(void)
+{
+    struct fusion_state fs;
+    struct fusion_state loaded;
+
+    fusion_defaults(&fs);
+    CHECK(fusion_set_layout(&fs, "2dc8:3106:bt:11111111", FUSION_LAYOUT_NINTENDO));
+    CHECK(fusion_set_remap(&fs, "2dc8:3106:bt:11111111",
+                           "304->305,305->304,307->308,308->307"));
+    CHECK(fusion_set_pad_slot(&fs, "2dc8:3106:bt:11111111", 3));
+    CHECK(fusion_set_layout(&fs, "054c:0ce6:bt:22222222", FUSION_LAYOUT_SWAP_AB));
+    CHECK(fusion_set_remap(&fs, "054c:0ce6:bt:22222222",
+                           "310->311,311->310,312->313,313->312"));
+    CHECK(fusion_set_pad_slot(&fs, "054c:0ce6:bt:22222222", 2));
+    CHECK(fusion_config_save(&fs));
+
+    fusion_defaults(&loaded);
+    CHECK(fusion_config_load(&loaded));
+    loaded.enabled = true;
+    {
+        struct fusion_pad *p1 = fusion_pad_add(&loaded, "2dc8:3106:bt:11111111",
+                                               "Pad A", FUSION_CONN_BT, 1000);
+        struct fusion_pad *p2 = fusion_pad_add(&loaded, "054c:0ce6:bt:22222222",
+                                               "Pad B", FUSION_CONN_BT, 1000);
+
+        CHECK(p1 != NULL && p2 != NULL);
+        CHECK_EQ(p1->layout, FUSION_LAYOUT_NINTENDO);
+        CHECK_EQ(p1->slot, 2);
+        CHECK(p1->pinned);
+        CHECK_EQ(p1->map_count, 4);
+        CHECK_EQ(p2->layout, FUSION_LAYOUT_SWAP_AB);
+        CHECK_EQ(p2->slot, 1);
+        CHECK_EQ(p2->map_count, 4);
+    }
+    remove_file(fusion_config_path());
+}
+
+static void test_fusion_control_multiplayer(void)
+{
+    struct input_ctx ctx;
+    struct fusion_state fs;
+    struct control *control;
+    int client;
+    char reply[4096];
+
+    unsetenv(PROP_FUSION);
+    unsetenv(PROP_FUSION_SEPARATE);
+    memset(&ctx, 0, sizeof(ctx));
+    calib_defaults(&ctx.cal);
+    deadzones_default(&ctx.dz);
+    fusion_defaults(&fs);
+    fs.enabled = true;
+    fs.slots[0].active = true;
+    fusion_pad_add(&fs, "2020:3001:mcu", "RP5 internal (MCU)",
+                   FUSION_CONN_MCU, 1000);
+    fusion_pad_add(&fs, "2dc8:3106:bt:11111111", "8BitDo 1", FUSION_CONN_BT,
+                   1000);
+    fusion_pad_add(&fs, "2dc8:3106:bt:22222222", "8BitDo 2", FUSION_CONN_BT,
+                   1000);
+    ctx.fusion = &fs;
+
+    control = control_create(&ctx);
+    CHECK(control != NULL);
+    client = connect_client();
+    CHECK(client >= 0);
+
+    client_command(control, client, "FUSION SEPARATE 1\n", reply, sizeof(reply));
+    CHECK(strncmp(reply, "OK", 2) == 0);
+    CHECK(fs.separate_builtin);
+    CHECK_EQ(fs.pads[fusion_pad_index(&fs, "2dc8:3106:bt:11111111")].slot, 1);
+    CHECK_EQ(fs.pads[fusion_pad_index(&fs, "2dc8:3106:bt:22222222")].slot, 2);
+
+    client_command(control, client, "FUSION SLOT 2dc8:3106:bt:22222222 4\n",
+                   reply, sizeof(reply));
+    CHECK(strncmp(reply, "OK", 2) == 0);
+    CHECK_EQ(fs.pads[fusion_pad_index(&fs, "2dc8:3106:bt:22222222")].slot, 3);
+
+    client_command(control, client, "FUSION STATUS\n", reply, sizeof(reply));
+    CHECK(strstr(reply, "MODE SEPARATE 1\n") != NULL);
+    CHECK(strstr(reply, "SLOT 4 ACTIVE\n") != NULL);
+    CHECK(strstr(reply, "PADMETA 2dc8:3106:bt:22222222 4 1 ") != NULL);
+
+    /* Disconnect P4 pad -> P4 stays warm until cleared. */
+    CHECK(fusion_pad_remove(&fs, "2dc8:3106:bt:22222222"));
+    client_command(control, client, "FUSION STATUS\n", reply, sizeof(reply));
+    CHECK(strstr(reply, "SLOT 4 WARM\n") != NULL);
+
+    client_command(control, client, "FUSION CLEAR_SLOTS\n", reply,
+                   sizeof(reply));
+    CHECK(strncmp(reply, "OK", 2) == 0);
+    CHECK(!fs.slots[3].active);
+
+    close(client);
+    control_destroy(control);
+    remove_file(g_socket);
+    remove_file(fusion_config_path());
+}
+
 int main(void)
 {
     make_dir();
@@ -3274,6 +3579,11 @@ int main(void)
     test_syskey_remap();
     test_trigger_mode();
     test_fusion_trigger_mode();
+    test_uinput_phys_and_slots();
+    test_fusion_uniq_keys();
+    test_fusion_multiplayer_slots();
+    test_fusion_config_file();
+    test_fusion_control_multiplayer();
 
     {
         char cmd[PATH_MAX + 32];

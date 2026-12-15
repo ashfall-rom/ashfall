@@ -14,7 +14,11 @@
  *   FUSION STATUS             -> OK FUSION <0|1> PADS <n> + one PAD line/pad
  *   FUSION ON | OFF           -> OK   (live state; the app owns the property)
  *   FUSION LAYOUT <key> <mode> -> OK | ERR <reason>
- *   FUSION REMAP <key> <map>  -> OK | ERR <reason>   (map: 304->305,305->304)
+ *   FUSION REMAP <key> <map>  -> OK | ERR <reason>   (map: 304->305,305->304 or -)
+ *   FUSION SEPARATE <0|1>     -> OK | ERR <reason>
+ *   FUSION SLOT <key> <0..4>  -> OK | ERR <reason>   (0 or AUTO = auto-assign)
+ *   FUSION SWAP <key1> <key2> -> OK | ERR <reason>
+ *   FUSION CLEAR_SLOTS        -> OK
  *   FUSION RESCAN             -> OK   (fresh /dev/input scan on the next tick)
  *   The fusion grammar is fixed by docs/phase6.md §9.8.
  *

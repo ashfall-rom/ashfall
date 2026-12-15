@@ -37,12 +37,32 @@
         </LinearLayout>
     </LinearLayout>
 
-    <RadioGroup
-        android:id="@+id/fusion_qs_pad_layouts"
+    <LinearLayout
+        android:id="@+id/fusion_qs_pad_expand"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:visibility="gone" />
+        android:visibility="gone">
+
+        <TextView
+            style="@style/AshFallSection"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:text="@string/fusion_slot_title" />
+
+        <RadioGroup
+            android:id="@+id/fusion_qs_pad_slots"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
+
+        <RadioGroup
+            android:id="@+id/fusion_qs_pad_layouts"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </LinearLayout>
 
     <TextView
         android:id="@+id/fusion_qs_pad_hint"

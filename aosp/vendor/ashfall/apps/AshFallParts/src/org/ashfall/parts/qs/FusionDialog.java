@@ -89,6 +89,8 @@ public class FusionDialog extends Dialog {
     };
 
     private Switch mSwitch;
+    private Switch mSeparateSwitch;
+    private View mClearSlots;
     private Switch mPointerSwitch;
     private TextView mPointerSummary;
     private TextView mState;
@@ -114,7 +116,9 @@ public class FusionDialog extends Dialog {
         mSwitch = findViewById(R.id.fusion_qs_switch);
         mState = findViewById(R.id.fusion_qs_state);
         mTriggerGroup = findViewById(R.id.fusion_qs_trigger_mode);
+        mSeparateSwitch = findViewById(R.id.fusion_qs_separate_switch);
         mPads = findViewById(R.id.fusion_qs_pads);
+        mClearSlots = findViewById(R.id.fusion_qs_clear_slots);
         mPointerSwitch = findViewById(R.id.fusion_qs_pointer_switch);
         mPointerSummary = findViewById(R.id.fusion_qs_pointer_summary);
 
@@ -126,6 +130,19 @@ public class FusionDialog extends Dialog {
             updateState(null);
             apply(checked ? "FUSION ON" : "FUSION OFF", 0);
         });
+        if (mSeparateSwitch != null) {
+            mSeparateSwitch.setOnCheckedChangeListener((button, checked) -> {
+                if (mUpdating) {
+                    return;
+                }
+                FusionClient.setSeparateBuiltin(checked);
+                apply("FUSION SEPARATE " + (checked ? "1" : "0"), 0);
+            });
+        }
+        if (mClearSlots != null) {
+            mClearSlots.setOnClickListener(view ->
+                    apply("FUSION CLEAR_SLOTS", R.string.fusion_clear_slots_done));
+        }
         findViewById(R.id.fusion_qs_rescan).setOnClickListener(
                 view -> apply("FUSION RESCAN", R.string.fusion_rescan_done));
         findViewById(R.id.fusion_qs_more).setOnClickListener(view -> {
@@ -304,7 +321,12 @@ public class FusionDialog extends Dialog {
         }
         mUpdating = true;
         try {
-            mSwitch.setChecked(FusionClient.isOn());
+            final boolean on = FusionClient.isOn();
+            mSwitch.setChecked(on);
+            if (mSeparateSwitch != null) {
+                mSeparateSwitch.setEnabled(on);
+                mSeparateSwitch.setChecked(FusionClient.isSeparateBuiltin());
+            }
         } finally {
             mUpdating = false;
         }
@@ -372,15 +394,25 @@ public class FusionDialog extends Dialog {
         }
         final boolean available = status != null && status.available;
         final boolean fusionOn = FusionClient.isOn();
+        if (mClearSlots != null) {
+            mClearSlots.setVisibility(available && fusionOn && status.hasWarmIdleSlots()
+                    ? View.VISIBLE : View.GONE);
+        }
         final List<FusionClient.Pad> pads = available
                 ? status.pads : Collections.emptyList();
         final StringBuilder signature = new StringBuilder(available ? "ok" : "down");
         signature.append('|').append(fusionOn);
         if (available) {
-            signature.append('|').append(status.fusion);
+            signature.append('|').append(status.fusion)
+                    .append('|').append(status.separateBuiltin);
+            for (int s : status.slotStates) {
+                signature.append(',').append(s);
+            }
         }
         for (FusionClient.Pad pad : pads) {
-            signature.append('|').append(pad.key).append(':').append(pad.layout);
+            signature.append('|').append(pad.key).append(':').append(pad.layout)
+                    .append(':').append(pad.slot).append(':').append(pad.pinned)
+                    .append(':').append(pad.name);
         }
         if (signature.toString().equals(mSignature)) {
             return;
@@ -407,11 +439,49 @@ public class FusionDialog extends Dialog {
         final View row = inflater.inflate(R.layout.fusion_qs_pad, mPads, false);
         final TextView title = row.findViewById(R.id.fusion_qs_pad_title);
         final TextView summary = row.findViewById(R.id.fusion_qs_pad_summary);
+        final View expand = row.findViewById(R.id.fusion_qs_pad_expand);
+        final RadioGroup slotGroup = row.findViewById(R.id.fusion_qs_pad_slots);
         final RadioGroup group = row.findViewById(R.id.fusion_qs_pad_layouts);
         final TextView hint = row.findViewById(R.id.fusion_qs_pad_hint);
 
         title.setText(pad.name);
-        summary.setText(FusionClient.modeName(getContext(), pad.layout));
+        final String layoutLabel = FusionClient.modeName(getContext(), pad.layout);
+        summary.setText(getContext().getString(pad.pinned
+                        ? R.string.fusion_qs_pad_slot_pinned_summary
+                        : R.string.fusion_qs_pad_slot_summary,
+                pad.slot, layoutLabel));
+
+        final int[] slotLabels = {
+                R.string.fusion_slot_auto,
+                R.string.fusion_slot_p1,
+                R.string.fusion_slot_p2,
+                R.string.fusion_slot_p3,
+                R.string.fusion_slot_p4,
+        };
+        final int currentSlot = pad.pinned ? pad.slot : 0;
+        for (int i = 0; i < slotLabels.length; i++) {
+            final RadioButton option = new RadioButton(getContext());
+            option.setId(View.generateViewId());
+            option.setTag(i);
+            option.setText(slotLabels[i]);
+            option.setTextSize(12);
+            option.setPadding(0, 0, 0, 0);
+            option.setChecked(i == currentSlot);
+            option.setLayoutParams(new RadioGroup.LayoutParams(
+                    0, Ui.dp(getContext(), 40), 1f));
+            slotGroup.addView(option);
+        }
+        slotGroup.setOnCheckedChangeListener((radioGroup, checkedId) -> {
+            if (mUpdating) {
+                return;
+            }
+            final View checked = radioGroup.findViewById(checkedId);
+            if (checked == null || !(checked.getTag() instanceof Integer)) {
+                return;
+            }
+            final int slotVal = (Integer) checked.getTag();
+            apply("FUSION SLOT " + pad.key + " " + slotVal, R.string.fusion_slot_saved);
+        });
 
         for (int i = 0; i < FusionClient.MODES.length; i++) {
             final RadioButton option = new RadioButton(getContext());
@@ -434,18 +504,23 @@ public class FusionDialog extends Dialog {
             final String mode = (String) checked.getTag();
             hint.setVisibility(FusionClient.MODE_CUSTOM.equals(mode)
                     ? View.VISIBLE : View.GONE);
-            summary.setText(FusionClient.MODE_LABELS[FusionClient.modeIndex(mode)]);
+            final String modeLabel = getContext().getString(
+                    FusionClient.MODE_LABELS[FusionClient.modeIndex(mode)]);
+            summary.setText(getContext().getString(pad.pinned
+                            ? R.string.fusion_qs_pad_slot_pinned_summary
+                            : R.string.fusion_qs_pad_slot_summary,
+                    pad.slot, modeLabel));
             FusionClient.setLayoutFor(pad.key, mode);
             apply("FUSION LAYOUT " + pad.key + " " + mode, R.string.fusion_layout_saved);
         });
 
         final boolean expanded = pad.key.equals(mExpandedKey);
-        group.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        expand.setVisibility(expanded ? View.VISIBLE : View.GONE);
         hint.setVisibility(expanded && FusionClient.MODE_CUSTOM.equals(pad.layout)
                 ? View.VISIBLE : View.GONE);
         row.findViewById(R.id.fusion_qs_pad_header).setOnClickListener(view -> {
-            final boolean show = group.getVisibility() != View.VISIBLE;
-            group.setVisibility(show ? View.VISIBLE : View.GONE);
+            final boolean show = expand.getVisibility() != View.VISIBLE;
+            expand.setVisibility(show ? View.VISIBLE : View.GONE);
             hint.setVisibility(show && FusionClient.MODE_CUSTOM.equals(pad.layout)
                     ? View.VISIBLE : View.GONE);
             mExpandedKey = show ? pad.key : null;

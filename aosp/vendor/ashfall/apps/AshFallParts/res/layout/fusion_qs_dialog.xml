@@ -109,6 +109,41 @@
                     android:text="@string/controller_trigger_mode_both" />
             </RadioGroup>
 
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:gravity="center_vertical"
+                android:minHeight="48dp"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/AshFallDialogPrimary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/fusion_separate_title" />
+
+                    <TextView
+                        style="@style/AshFallDialogSecondary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/fusion_separate_summary" />
+                </LinearLayout>
+
+                <Switch
+                    android:id="@+id/fusion_qs_separate_switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:contentDescription="@string/fusion_separate_title"
+                    android:showText="false" />
+            </LinearLayout>
+
             <TextView
                 style="@style/AshFallSection"
                 android:layout_width="match_parent"
@@ -120,6 +155,19 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical" />
+
+            <Button
+                android:id="@+id/fusion_qs_clear_slots"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:gravity="start|center_vertical"
+                android:minWidth="0dp"
+                android:paddingStart="0dp"
+                android:paddingEnd="0dp"
+                android:text="@string/fusion_clear_slots_title"
+                android:textColor="?android:attr/colorAccent"
+                android:visibility="gone" />
         </LinearLayout>
     </ScrollView>
 
