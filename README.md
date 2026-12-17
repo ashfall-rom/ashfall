@@ -10,6 +10,17 @@
   Starts as a self-built GSI, grows into a full device ROM.
 </p>
 
+## Screenshots
+
+| | |
+|---|---|
+| ![AshFall launcher](docs/screenshots/home.png) | ![AshFall settings](docs/screenshots/ashfall-settings.png) |
+| **Home:** the controller-first AshFall launcher | **AshFall settings:** handheld controls in one place |
+| ![Fan control](docs/screenshots/fan.png) | ![Stick lighting](docs/screenshots/lighting.png) |
+| **Fan:** curves, presets and live temperature | **Lighting:** stick RGB colour and brightness |
+| ![Controller and Fusion](docs/screenshots/controller.png) | ![Power presets](docs/screenshots/power.png) |
+| **Controller:** test, calibrate and Fusion player slots | **Power:** CPU/GPU presets and stress tools |
+
 AshFall's built-in settings include a few advanced and diagnostic options that
 are deliberately not advertised; they stay out of the way unless you look for
 them.
