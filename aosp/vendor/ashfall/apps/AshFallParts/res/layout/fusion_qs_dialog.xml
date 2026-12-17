@@ -2,13 +2,15 @@
 <!-- Fusion Quick Settings dialog.  Every control applies immediately.
 
      Same chrome and measurement contract as the Fan/Lighting dialogs
-     (docs/parts.md §3): a title + state header that never scrolls, the pad list
-     (with its inline layout options) in the only ScrollView, then a divider, the
-     fixed action rows and Done.  The fit routine (`FusionDialog.fitWindow`, the
-     same contract as `Ui.fitDialog()`) gives the ScrollView the space the fixed
-     header and footer leave over, so the switch and Done are always fully inside
-     the card and only the pad list scrolls (#156 §16).  The root is match_parent
-     on purpose: the window is sized from @dimen/dialog_width by
+     (docs/parts.md §3): a title + state header that never scrolls, the settings
+     and pad list (with its inline layout options) in the only ScrollView, then a
+     divider and the fixed action rows + Done.  The Desktop pointer row is the
+     bottom item of the ScrollView so it scrolls with the other options instead
+     of being pinned in the footer.  The fit routine (`FusionDialog.fitWindow`,
+     the same contract as `Ui.fitDialog()`) gives the ScrollView the space the
+     fixed header and footer leave over, so the switch and Done are always fully
+     inside the card and only the settings/pad list scrolls (#156 §16).  The root
+     is match_parent on purpose: the window is sized from @dimen/dialog_width by
      `FusionDialog.fitWindow`, so the card and its content can never disagree
      about the width (#166). -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -168,6 +170,42 @@
                 android:text="@string/fusion_clear_slots_title"
                 android:textColor="?android:attr/colorAccent"
                 android:visibility="gone" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:minHeight="56dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/AshFallDialogPrimary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/fusion_pointer_title" />
+
+                    <TextView
+                        android:id="@+id/fusion_qs_pointer_summary"
+                        style="@style/AshFallDialogSecondary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/fusion_pointer_summary" />
+                </LinearLayout>
+
+                <Switch
+                    android:id="@+id/fusion_qs_pointer_switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:contentDescription="@string/fusion_pointer_title"
+                    android:showText="false" />
+            </LinearLayout>
         </LinearLayout>
     </ScrollView>
 
@@ -211,41 +249,6 @@
             android:paddingEnd="0dp"
             android:text="@string/fusion_dialog_more"
             android:textColor="?android:attr/colorAccent" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:minHeight="56dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                style="@style/AshFallDialogPrimary"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/fusion_pointer_title" />
-
-            <TextView
-                android:id="@+id/fusion_qs_pointer_summary"
-                style="@style/AshFallDialogSecondary"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/fusion_pointer_summary" />
-        </LinearLayout>
-
-        <Switch
-            android:id="@+id/fusion_qs_pointer_switch"
-            android:layout_width="wrap_content"
-            android:layout_height="48dp"
-            android:contentDescription="@string/fusion_pointer_title"
-            android:showText="false" />
     </LinearLayout>
 
     <Button
