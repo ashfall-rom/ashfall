@@ -60,6 +60,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -198,17 +199,10 @@ static const char *mcu_pad_key(void)
 #define MCU_KEY mcu_pad_key()
 
 /* One open external pad.  The fusion registry holds the state; this holds the
- * fds, the per-pad axis classification, the rumble relay bookkeeping and -
- * since #250 - everything the pointer feed and the pass-through shadow need:
- * the source ranges, and the shadow's own fd, node path and output state. */
-struct ff_relay {
-    bool used;
-    int src_slot;
-    int src_id;
-    int pad_id;
-    struct ff_effect effect;
-};
-
+ * fds, the per-pad axis classification and - since #250 - everything the
+ * pointer feed and the pass-through shadow need: the source ranges, and the
+ * shadow's own fd, node path and output state.  Rumble relay state lives in
+ * the FF worker thread (see "force feedback relay" below). */
 struct fusion_uinput_slot {
     int uinput_fd;
     int own_fd;
@@ -237,7 +231,7 @@ struct pad_handle {
     struct fusion_absinfo absinfo[FUSION_ABS_MAX];
     uint8_t keybits[FUSION_BITS_BYTES(KEY_MAX + 1)];
     uint8_t absbits[FUSION_BITS_BYTES(ABS_MAX + 1)];
-    struct ff_relay ff[FUSION_FF_MAX];
+    uint32_t ff_gen; /* new per attach: resets the FF relay cache */
     /* Pass-through shadow (#250): valid while pointer.on and fusion off. */
     int shadow_fd;
     char shadow_node[64];
@@ -297,7 +291,19 @@ struct daemon {
     int64_t last_status_ms;
     int64_t last_scan_ms;
     int64_t last_self_ms;
+    uint32_t next_ff_gen;
 };
+
+static uint32_t next_ff_gen(struct daemon *d)
+{
+    d->next_ff_gen++;
+    if (d->next_ff_gen == 0)
+        d->next_ff_gen++;
+    return d->next_ff_gen;
+}
+
+static bool ff_pad_trylock(int cache_slot);
+static void ff_pad_unlock(int cache_slot);
 
 static volatile sig_atomic_t g_running = 1;
 
@@ -618,7 +624,7 @@ static void join_path(char *buf, size_t len, const char *dir, const char *name)
 static bool slot_own_by_node(const struct daemon *d, const char *node)
 {
     for (int s = 0; s < FUSION_MAX_SLOTS; s++) {
-        if (d->fusion_slots[s].own_fd >= 0 &&
+        if (d->fusion_slots[s].own_node[0] &&
             !strcmp(d->fusion_slots[s].own_node, node))
             return true;
     }
@@ -745,12 +751,12 @@ static bool pads_wanted(const struct daemon *d)
     return d->fusion.enabled || d->pointer.on;
 }
 
-/* Ungrab, close and forget one pad slot (no registry or log side effects). */
+/* Close and forget one pad slot (no registry or log side effects).  Closing
+ * the fd releases EVIOCGRAB, including when a relay job still holds a dup of
+ * it: close() only drops our reference, while the relay worker's blocking
+ * EVIOCSFF can never stall the input loop by holding evdev->mutex here. */
 static void pad_release_fd(struct pad_handle *pad)
 {
-    int zero = 0;
-
-    ioctl(pad->fd, EVIOCGRAB, &zero);
     close(pad->fd);
     memset(pad, 0, sizeof(*pad));
     pad->fd = -1;
@@ -1030,6 +1036,8 @@ static void pad_seed(struct daemon *d, int slot, bool shadow_too)
     struct shadow_source src;
     uint8_t keybits[FUSION_BITS_BYTES(KEY_MAX + 1)];
 
+    if (pad->fd < 0 || !ff_pad_trylock(slot))
+        return;
     memset(keybits, 0, sizeof(keybits));
     if (ioctl(pad->fd, EVIOCGKEY(sizeof(keybits)), keybits) == 0 &&
         fusion_bits_test(keybits, FUSION_POINTER_OWNED_KEY)) {
@@ -1059,8 +1067,10 @@ static void pad_seed(struct daemon *d, int slot, bool shadow_too)
             pad_pointer_axis_feed(ps, pad, &ev, axis);
         }
     }
-    if (!shadow_too || pad->shadow_fd < 0)
+    if (!shadow_too || pad->shadow_fd < 0) {
+        ff_pad_unlock(slot);
         return;
+    }
 
     /* Held keys and deflected non-owned axes go to the shadow too, through
      * the same routing new events take. */
@@ -1097,6 +1107,7 @@ static void pad_seed(struct daemon *d, int slot, bool shadow_too)
             ah_logf(AH_LOG_WARN, "pointer: shadow seed for %s failed",
                     pad->key);
     }
+    ff_pad_unlock(slot);
 }
 
 /*
@@ -1187,7 +1198,11 @@ static void pointer_consume_reconcile(struct daemon *d, bool on)
             continue;
         }
         /* EVIOCGRAB does not change the kernel's idea of the axis state, so
-         * the current values are readable even mid-press. */
+         * the current values are readable even mid-press.  If a relay job
+         * owns this pad right now, skip the re-seed rather than block; the
+         * next pad event restores the current state. */
+        if (!ff_pad_trylock(i))
+            continue;
         for (int code = 0; code <= ABS_MAX; code++) {
             struct input_absinfo info;
             int slot = pad->axis_slot[code];
@@ -1208,6 +1223,7 @@ static void pointer_consume_reconcile(struct daemon *d, bool on)
                 fusion_key_event(&d->fusion, index,
                                  FUSION_POINTER_OWNED_KEY, 1);
         }
+        ff_pad_unlock(i);
     }
     fusion_refresh(&d->fusion);
 }
@@ -1330,7 +1346,6 @@ static int pad_free_slot(const struct daemon *d)
 static void pad_drop(struct daemon *d, int slot, const char *reason)
 {
     struct pad_handle *pad = &d->pads[slot];
-    int zero = 0;
 
     if (pad->fd < 0)
         return;
@@ -1344,9 +1359,10 @@ static void pad_drop(struct daemon *d, int slot, const char *reason)
         close(pad->shadow_fd);
         ah_logf(AH_LOG_INFO, "pointer: shadow for %s removed", pad->key);
     }
-    /* Explicit release before close: close() would do it too, but an explicit
-     * ungrab keeps the intent visible and runs before the fd disappears. */
-    ioctl(pad->fd, EVIOCGRAB, &zero);
+    /* No explicit EVIOCGRAB here: on this device an evdev ioctl takes
+     * evdev->mutex, which the relay worker can hold across a blocked
+     * EVIOCSFF.  close() releases the grab without waiting for it (the
+     * worker's dup keeps the file alive until its ioctl returns). */
     close(pad->fd);
     if (pad->key[0]) {
         bool merged = fusion_pad_remove(&d->fusion, pad->key);
@@ -1401,6 +1417,13 @@ static void pad_scan(struct daemon *d)
             continue;
         join_path(node, sizeof(node), INPUT_DIR, entry->d_name);
         if (pad_by_node(d, node) >= 0 || pad_shadow_by_node(d, node) >= 0)
+            continue;
+        /* Never open one of our own uinput event nodes from the input loop.
+         * While InputReader is servicing an EVIOCSFF it holds that node's
+         * evdev->mutex and waits for us to answer UI_FF_UPLOAD; opening the
+         * node here would block on the same mutex and deadlock the handshake
+         * for the kernel's full 30 s timeout (#303). */
+        if (slot_own_by_node(d, node))
             continue;
         slot = pad_free_slot(d);
         if (slot < 0) {
@@ -1470,6 +1493,7 @@ static void pad_scan(struct daemon *d)
             handle->fd = fd;
             handle->shadow_fd = -1;
             handle->writable = writable;
+            handle->ff_gen = next_ff_gen(d);
             snprintf(handle->node, sizeof(handle->node), "%s", node);
             snprintf(handle->name, sizeof(handle->name), "%s", probe.name);
             handle->id = probe.id;
@@ -1532,6 +1556,7 @@ static void pad_scan(struct daemon *d)
         handle->fd = fd;
         handle->shadow_fd = -1;
         handle->writable = writable;
+        handle->ff_gen = next_ff_gen(d);
         snprintf(handle->node, sizeof(handle->node), "%s", node);
         snprintf(handle->name, sizeof(handle->name), "%s", probe.name);
         handle->id = probe.id;
@@ -1644,43 +1669,235 @@ static void effect_forget(struct fusion_uinput_slot *us, int id)
     }
 }
 
-/* Upload `src` to one pad the first time a play request arrives, then replay
- * every play/stop with that pad's own effect id.  Any error is logged and the
- * pad skipped: a pad that stopped answering must never stall the input loop. */
-static int pad_effect(struct pad_handle *pad, int src_slot,
-                      const struct ff_effect *src)
-{
-    struct ff_effect effect;
+/*
+ * Rumble relay worker (#303).
+ *
+ * EVIOCSFF on a physical pad can block for seconds when its USB/Bluetooth
+ * transport stalls, and its evdev ioctl holds that pad's evdev->mutex.  The
+ * main loop must keep answering the kernel's UI_FF_UPLOAD/UI_FF_ERASE
+ * handshake, otherwise InputReader blocks in EVIOCSFF with InputReader::mLock
+ * held and all Android input freezes for the kernel's 30 s timeout.  Relay
+ * work therefore runs here: the main loop only queues a job with dup'd pad
+ * fds.  The worker owns its per-pad effect-id cache and never touches daemon
+ * state or live pad fds.
+ */
+#define FF_WORKER_QUEUE 32
 
-    for (int i = 0; i < FUSION_FF_MAX; i++) {
-        if (pad->ff[i].used && pad->ff[i].src_slot == src_slot &&
-            pad->ff[i].src_id == src->id)
-            return pad->ff[i].pad_id;
+struct ff_worker_target {
+    int fd;
+    int cache_slot;
+    uint32_t gen;
+    char key[FUSION_KEY_MAX];
+};
+
+struct ff_worker_job {
+    int slot;
+    int id;
+    struct ff_effect effect;
+    int value;
+    int target_count;
+    struct ff_worker_target targets[FUSION_MAX_PADS];
+};
+
+struct ff_worker_cache {
+    bool used;
+    int src_slot;
+    int src_id;
+    int pad_id;
+};
+
+struct ff_worker {
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    bool started;
+    bool overflow_warned;
+    struct ff_worker_job jobs[FF_WORKER_QUEUE];
+    int head;
+    int tail;
+    int count;
+    pthread_mutex_t io_lock[FUSION_MAX_PADS]; /* serializes evdev ioctls */
+    uint32_t pad_gen[FUSION_MAX_PADS];
+    struct ff_worker_cache cache[FUSION_MAX_PADS][FUSION_FF_MAX];
+};
+
+static struct ff_worker g_ff_worker;
+
+/* Main-loop evdev ioctls on a pad take evdev->mutex and must never wait
+ * behind a blocked relay worker.  trylock lets the input loop skip/defer
+ * instead of blocking; the worker waits its turn on its own thread. */
+static bool ff_pad_trylock(int cache_slot)
+{
+    if (cache_slot < 0 || cache_slot >= FUSION_MAX_PADS)
+        return false;
+    if (!g_ff_worker.started)
+        return true;
+    return pthread_mutex_trylock(&g_ff_worker.io_lock[cache_slot]) == 0;
+}
+
+static void ff_pad_unlock(int cache_slot)
+{
+    if (cache_slot < 0 || cache_slot >= FUSION_MAX_PADS ||
+        !g_ff_worker.started)
+        return;
+    pthread_mutex_unlock(&g_ff_worker.io_lock[cache_slot]);
+}
+
+static void ff_worker_close_job(struct ff_worker_job *job)
+{
+    for (int i = 0; i < job->target_count; i++) {
+        if (job->targets[i].fd >= 0)
+            close(job->targets[i].fd);
+        job->targets[i].fd = -1;
     }
-    for (int i = 0; i < FUSION_FF_MAX; i++) {
-        if (pad->ff[i].used)
+}
+
+static void ff_worker_process(struct ff_worker_job *job)
+{
+    struct ff_worker *w = &g_ff_worker;
+
+    for (int t = 0; t < job->target_count; t++) {
+        const struct ff_worker_target *target = &job->targets[t];
+        struct ff_worker_cache *slots;
+        int pad_id = -1;
+        int free_i = -1;
+        struct input_event ev;
+
+        if (target->fd < 0 || target->cache_slot < 0 ||
+            target->cache_slot >= FUSION_MAX_PADS)
             continue;
-        effect = *src;
-        effect.id = -1;
-        if (ioctl(pad->fd, EVIOCSFF, &effect) < 0) {
-            ah_logf(AH_LOG_WARN, "fusion: EVIOCSFF on %s: %s", pad->key,
-                    strerror(errno));
-            return -1;
+        pthread_mutex_lock(&w->io_lock[target->cache_slot]);
+        if (w->pad_gen[target->cache_slot] != target->gen) {
+            memset(w->cache[target->cache_slot], 0,
+                   sizeof(w->cache[target->cache_slot]));
+            w->pad_gen[target->cache_slot] = target->gen;
         }
-        pad->ff[i].used = true;
-        pad->ff[i].src_slot = src_slot;
-        pad->ff[i].src_id = src->id;
-        pad->ff[i].pad_id = effect.id;
-        pad->ff[i].effect = effect;
-        return effect.id;
+        slots = w->cache[target->cache_slot];
+        for (int i = 0; i < FUSION_FF_MAX; i++) {
+            if (slots[i].used && slots[i].src_slot == job->slot &&
+                slots[i].src_id == job->id) {
+                pad_id = slots[i].pad_id;
+                break;
+            }
+            if (!slots[i].used && free_i < 0)
+                free_i = i;
+        }
+        if (pad_id < 0) {
+            struct ff_effect effect = job->effect;
+
+            if (free_i < 0) {
+                pthread_mutex_unlock(&w->io_lock[target->cache_slot]);
+                continue;
+            }
+            effect.id = -1;
+            if (ioctl(target->fd, EVIOCSFF, &effect) < 0) {
+                ah_logf(AH_LOG_WARN, "fusion: EVIOCSFF on %s: %s",
+                        target->key, strerror(errno));
+                pthread_mutex_unlock(&w->io_lock[target->cache_slot]);
+                continue;
+            }
+            slots[free_i].used = true;
+            slots[free_i].src_slot = job->slot;
+            slots[free_i].src_id = job->id;
+            slots[free_i].pad_id = effect.id;
+            pad_id = effect.id;
+        }
+        memset(&ev, 0, sizeof(ev));
+        ev.type = EV_FF;
+        ev.code = (uint16_t)pad_id;
+        ev.value = job->value;
+        if (write(target->fd, &ev, sizeof(ev)) < 0)
+            ah_logf(AH_LOG_WARN, "fusion: FF replay to %s: %s", target->key,
+                    strerror(errno));
+        pthread_mutex_unlock(&w->io_lock[target->cache_slot]);
     }
-    return -1;
+}
+
+static void *ff_worker_main(void *arg)
+{
+    struct ff_worker *w = &g_ff_worker;
+
+    (void)arg;
+    for (;;) {
+        struct ff_worker_job job;
+
+        pthread_mutex_lock(&w->lock);
+        while (w->count == 0)
+            pthread_cond_wait(&w->cond, &w->lock);
+        job = w->jobs[w->head];
+        w->head = (w->head + 1) % FF_WORKER_QUEUE;
+        w->count--;
+        if (w->count == 0)
+            w->overflow_warned = false;
+        pthread_mutex_unlock(&w->lock);
+
+        ff_worker_process(&job);
+        ff_worker_close_job(&job);
+    }
+    return NULL;
+}
+
+static void ff_worker_start(void)
+{
+    struct ff_worker *w = &g_ff_worker;
+    pthread_attr_t attr;
+    pthread_t tid;
+    int rc;
+
+    memset(w, 0, sizeof(*w));
+    pthread_mutex_init(&w->lock, NULL);
+    pthread_cond_init(&w->cond, NULL);
+    for (int i = 0; i < FUSION_MAX_PADS; i++)
+        pthread_mutex_init(&w->io_lock[i], NULL);
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    rc = pthread_create(&tid, &attr, ff_worker_main, NULL);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        ah_logf(AH_LOG_WARN,
+                "fusion: FF relay worker unavailable (%s), relay inline",
+                strerror(rc));
+        w->started = false;
+        return;
+    }
+    w->started = true;
+}
+
+static void ff_worker_submit(struct ff_worker_job *job)
+{
+    struct ff_worker *w = &g_ff_worker;
+    bool warn = false;
+
+    pthread_mutex_lock(&w->lock);
+    if (!w->started) {
+        pthread_mutex_unlock(&w->lock);
+        ff_worker_process(job);
+        ff_worker_close_job(job);
+        return;
+    }
+    if (w->count == FF_WORKER_QUEUE) {
+        if (!w->overflow_warned) {
+            w->overflow_warned = true;
+            warn = true;
+        }
+        pthread_mutex_unlock(&w->lock);
+        ff_worker_close_job(job);
+        if (warn)
+            ah_logf(AH_LOG_WARN,
+                    "fusion: FF relay queue full, dropping rumble update");
+        return;
+    }
+    w->jobs[w->tail] = *job;
+    w->tail = (w->tail + 1) % FF_WORKER_QUEUE;
+    w->count++;
+    pthread_cond_signal(&w->cond);
+    pthread_mutex_unlock(&w->lock);
 }
 
 static void ff_relay(struct daemon *d, int slot, int id, int value)
 {
     const struct fusion_uinput_slot *us;
     const struct ff_effect *src;
+    struct ff_worker_job job;
 
     if (slot < 0 || slot >= FUSION_MAX_SLOTS)
         return;
@@ -1690,28 +1907,34 @@ static void ff_relay(struct daemon *d, int slot, int id, int value)
     /* No EV_FF on the device (kernel refused it): nothing to relay. */
     if (!us->rumble || !src || value < 0)
         return;
+    memset(&job, 0, sizeof(job));
+    job.slot = slot;
+    job.id = src->id;
+    job.effect = *src;
+    job.value = value;
     for (int i = 0; i < FUSION_MAX_PADS; i++) {
         struct pad_handle *pad = &d->pads[i];
-        struct input_event ev;
+        struct ff_worker_target *target;
         int fidx;
-        int pad_id;
+        int dupfd;
 
         if (pad->fd < 0 || !pad->writable)
             continue;
         fidx = fusion_pad_index(&d->fusion, pad->key);
         if (fidx < 0 || d->fusion.pads[fidx].slot != slot)
             continue;
-        pad_id = pad_effect(pad, slot, src);
-        if (pad_id < 0)
+        dupfd = fcntl(pad->fd, F_DUPFD_CLOEXEC, 0);
+        if (dupfd < 0)
             continue;
-        memset(&ev, 0, sizeof(ev));
-        ev.type = EV_FF;
-        ev.code = (uint16_t)pad_id;
-        ev.value = value;
-        if (write(pad->fd, &ev, sizeof(ev)) < 0)
-            ah_logf(AH_LOG_WARN, "fusion: FF replay to %s: %s", pad->key,
-                    strerror(errno));
+        target = &job.targets[job.target_count++];
+        target->fd = dupfd;
+        target->cache_slot = i;
+        target->gen = pad->ff_gen;
+        snprintf(target->key, sizeof(target->key), "%s", pad->key);
     }
+    if (job.target_count == 0)
+        return;
+    ff_worker_submit(&job);
 }
 
 /*
@@ -1739,28 +1962,49 @@ static void drain_self(struct daemon *d, int slot, int fd)
                 continue;
             }
 #if defined(EV_UINPUT) && defined(UI_BEGIN_FF_UPLOAD) && \
-    defined(UI_BEGIN_FF_ERASE)
+    defined(UI_END_FF_UPLOAD) && defined(UI_BEGIN_FF_ERASE) && \
+    defined(UI_END_FF_ERASE)
             if (events[i].type == EV_UINPUT && fd == us->uinput_fd) {
                 if (events[i].code == UI_FF_UPLOAD) {
                     struct uinput_ff_upload upload;
+                    int err;
 
                     memset(&upload, 0, sizeof(upload));
                     upload.request_id = (__u32)events[i].value;
                     if (ioctl(fd, UI_BEGIN_FF_UPLOAD, &upload) == 0) {
                         effect_remember(us, &upload.effect);
                         upload.retval = 0;
-                        ioctl(fd, UI_END_FF_UPLOAD, &upload);
+                    } else {
+                        err = errno;
+                        upload.retval = -err;
+                        ah_logf(AH_LOG_WARN,
+                                "fusion: UI_BEGIN_FF_UPLOAD: %s",
+                                strerror(err));
                     }
+                    if (ioctl(fd, UI_END_FF_UPLOAD, &upload) < 0)
+                        ah_logf(AH_LOG_WARN,
+                                "fusion: UI_END_FF_UPLOAD: %s",
+                                strerror(errno));
                 } else if (events[i].code == UI_FF_ERASE) {
                     struct uinput_ff_erase erase;
+                    int err;
 
                     memset(&erase, 0, sizeof(erase));
                     erase.request_id = (__u32)events[i].value;
                     if (ioctl(fd, UI_BEGIN_FF_ERASE, &erase) == 0) {
                         effect_forget(us, (int)erase.effect_id);
                         erase.retval = 0;
-                        ioctl(fd, UI_END_FF_ERASE, &erase);
+                    } else {
+                        err = errno;
+                        erase.retval = -err;
+                        ah_logf(AH_LOG_WARN,
+                                "fusion: UI_BEGIN_FF_ERASE: %s",
+                                strerror(err));
                     }
+                    if (ioctl(fd, UI_END_FF_ERASE, &erase) < 0)
+                        ah_logf(AH_LOG_WARN,
+                                "fusion: UI_END_FF_ERASE: %s",
+                                strerror(errno));
                 }
             }
 #endif
@@ -2861,6 +3105,7 @@ int main(void)
     signal(SIGPIPE, SIG_IGN);
 
     ah_log_set_tag("ashfall-rp5-input");
+    ff_worker_start();
     deadzones_default(&d.ctx.dz);
     deadzones_read(&d.ctx.dz);
     d.ctx.on_calibration_changed = on_calibration_changed;

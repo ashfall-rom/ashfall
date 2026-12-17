@@ -631,9 +631,13 @@ socket itself is missing, which is not a protocol error.
 ### Grab, hotplug and rumble
 
 * Fusion on: every external pad is grabbed at open time (`EVIOCGRAB`), and a
-  pad that arrives later is grabbed on the next scan.  Fusion off, shutdown and
-  fd close release the grab explicitly, so a crash can never leave a pad
-  hidden; `PC`/`QL` in `getevent` is the way to check.
+  pad that arrives later is grabbed on the next scan.  Fusion off and shutdown
+  release the pad by closing its fd (which releases the grab), so a crash can
+  never leave a pad hidden; `PC`/`QL` in `getevent` is the way to check.  The
+  close path intentionally avoids a redundant `EVIOCGRAB` ioctl there: it
+  would take `evdev->mutex` and could wait behind a relay worker stuck in
+  `EVIOCSFF`.  If a relay job holds a dup of the fd, the grab is released as
+  soon as that short-lived dup closes.
 * Hotplug comes from `inotify` on `/dev/input` plus a 2 s fallback scan (and
   `FUSION RESCAN`).  Every `event*` create/delete/move/attrib (and a queue
   overflow) logs `fusion: hotplug <node>, rescanning` and scans on the spot
@@ -645,9 +649,20 @@ socket itself is missing, which is not a protocol error.
   and write errors - `ENODEV`, `EINVAL` - are logged and skipped, never fatal).
   The force-feedback events are read from our own event node; the uinput node
   is opened `O_NONBLOCK` because a blocking read on an empty queue would park in
-  `uinput_read()` holding the device mutex and stop the whole loop.  Known
-  limitation: the first `EVIOCSFF` upload to a pad whose transport has hung can
-  still wait for the HID/BT timeout (one effect upload, never per event).
+  `uinput_read()` holding the device mutex and stop the whole loop.
+  The kernel's uinput FF handshake is synchronous with a 30 s timeout: until
+  `UI_END_FF_UPLOAD`/`UI_END_FF_ERASE` is issued, InputReader's `EVIOCSFF`
+  holds `InputReader::mLock`, blocking all Android input.  The main loop
+  therefore always completes every upload/erase request (including error
+  paths), and `pad_scan()` skips the daemon's own uinput event nodes before
+  opening them, so it can never block on the `evdev->mutex` that InputReader
+  holds during an in-flight `EVIOCSFF` (#303).  Physical-pad upload/play
+  relay runs on a dedicated worker thread using dup'd pad fds: a pad whose
+  USB/Bluetooth transport has hung can only stall the worker up to the
+  transport timeout, never the input loop or the handshake; a bounded queue
+  drops updates while the worker is wedged.  Pad evdev ioctls from the main
+  loop (pointer re-seed, reconcile) use a trylock on the per-pad relay lock
+  and skip/defer rather than waiting behind the worker.
 
 ### SELinux
 
@@ -1079,7 +1094,10 @@ device pass; nothing below runs on the internal panel.
    before and after enabling fusion, and `fusion` never opens the
    accelerometer node (`logcat` has no `fusion: pad` line for it).
 8. Rumble: a rumble test in an app (or the Controller page) reaches the
-   physical pad; disconnecting the pad mid-rumble does not stall input.
+   physical pad; disconnecting the pad mid-rumble does not stall input, and
+   with no external pad connected a vibrate request (e.g. GameNative rumble)
+   does not freeze touchscreen/gamepad input (`logcat` has no
+   `UI_END_FF_UPLOAD`/`EVIOCSFF` timeout).
 9. Enforcing build: `dmesg | grep avc` is clean after all of the above.
 10. `make -C aosp/vendor/ashfall/rp5/input/tests check` and
     `make -C aosp/vendor/ashfall/rp5/hw/tests check` pass warning-free.
