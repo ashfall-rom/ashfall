@@ -33,7 +33,7 @@ import java.lang.ref.WeakReference;
 /**
  * The live fan status row (docs/phase5.md §7.2): a legend with the exact
  * current values above a scrolling 60 s {@link FanGraphView}, and the
- * last-resort warning below it.
+ * no-sensor fail-safe warning below it.
  *
  * <p>The page ticks every 500 ms and calls {@link #update}: the row appends the
  * sample to its own ring buffer and invalidates the bound graph directly.  It

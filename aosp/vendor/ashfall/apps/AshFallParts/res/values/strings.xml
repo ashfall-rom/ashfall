@@ -72,7 +72,7 @@
     <string name="fan_switch_summary_on">On, %1$s</string>
     <string name="fan_switch_summary_off">Off</string>
     <string name="fan_status_title">Status</string>
-    <string name="fan_status_safety">Safety fallback: fan at 100 %</string>
+    <string name="fan_status_safety">Thermal sensor unavailable: fan at 25 %</string>
     <string name="fan_status_unavailable">Fan status unavailable.</string>
     <!-- Legend of the live graph (docs/phase5.md §7.2).  The numbers are
          formatted with temperature_value / percent_value / rpm_value_grouped;

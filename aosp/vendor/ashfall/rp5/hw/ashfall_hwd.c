@@ -3,8 +3,8 @@
  *
  * The AshFall Parts app only writes persist.ashfall.* properties; this daemon
  * is the single writer of the hardware.  It applies settings at boot and at
- * runtime, keeps the fan inside the measured useful duty range, runs the
- * always-on overheat safety override and publishes ashfall.status.* values.
+ * runtime, keeps the fan inside the measured useful duty range, fails safe
+ * without a thermal sensor and publishes ashfall.status.* values.
  *
  * Contract: docs/phase5.md §2.  Device notes: docs/rp5/hw.md.
  *
@@ -82,7 +82,7 @@ _Static_assert(HWD_VALUE_WATCH_MAX >= FAN_CURVE_MAX_LEN + 1,
 #define STATUS_FAN_TEMP "ashfall.status.fan.temp"
 #define STATUS_FAN_PCT "ashfall.status.fan.pct"
 #define STATUS_FAN_RPM "ashfall.status.fan.rpm"
-#define STATUS_FAN_SAFETY "ashfall.status.fan.safety"
+#define STATUS_FAN_SAFETY "ashfall.status.fan.safety" /* no-sensor fail-safe */
 #define STATUS_PERF_THROTTLE "ashfall.status.perf.throttle"
 #define STATUS_GPU_MAX_MHZ "ashfall.status.perf.gpu_max_mhz"
 #define STATUS_GPU_OC "ashfall.status.perf.gpu_oc"
@@ -1392,8 +1392,8 @@ int main(void)
      * raised without the daemon watching over them. */
     if (throttle.active)
         throttle_set(&throttle, false);
-    /* Leave the fan at its current duty: the safety override only lives as
-     * long as this daemon, so stopping it must not also stop cooling.  init
-     * restarts the service and re-applies persist.ashfall.fan.*. */
+    /* Leave the fan at its current duty: the fail-safe only lives as long as
+     * this daemon, so stopping it must not also stop cooling.  init restarts
+     * the service and re-applies persist.ashfall.fan.*. */
     return 0;
 }

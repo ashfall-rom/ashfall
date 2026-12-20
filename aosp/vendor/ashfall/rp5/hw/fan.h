@@ -1,5 +1,5 @@
 /*
- * AshFall RP5 fan control (fan + smart curve + safety override).
+ * AshFall RP5 fan control (fan + smart curve + no-sensor fail-safe).
  *
  * Hardware: /sys/class/gpio5_pwm2/{state,duty,speed}.  `duty` is the PWM high
  * time in nanoseconds, the period is 50 000 ns (20 kHz), `state` enables the
@@ -53,24 +53,18 @@
  * for a short moment, then drops to the requested speed.  A 4 000 ns start
  * from rest was reliable in the measurement, so the kick is insurance for a
  * cold unit; persist.ashfall.fan.kick=0 disables it.  The raised level is
- * capped at persist.ashfall.fan.max_pct (docs/phase5.md §7.1) and the safety
- * override is exempt from that cap.
+ * capped at persist.ashfall.fan.max_pct (docs/phase5.md §7.1) and the
+ * no-sensor fail-safe is exempt from that cap.
  */
 #define FAN_KICK_MS 500
 #define FAN_KICK_DEFAULT_PCT 30
 #define FAN_KICK_MIN_PCT 10
 #define FAN_KICK_MAX_PCT 60
 
-/* Fixed, undocumented last-resort rule (persist.ashfall.fan.safety_c was
- * removed in phase 5 v2).  It is deliberately not a setting: 100 % at or
- * above 90 C, released at 80 C, in every mode and also with the screen off. */
-#define FAN_SAFETY_ON_C 90
-#define FAN_SAFETY_OFF_C 80
-
 /* Output limits (docs/phase5.md §7.1): the final percentage resolved by the
  * mode, the smart curve or the screen-off hold is cut to 0 below min_pct and
  * capped at max_pct.  min_pct = 0 disables the cut-off, max_pct = 100 the cap.
- * The fixed 90 C rule and the no-sensor fail-safe are exempt. */
+ * The no-sensor fail-safe is exempt. */
 #define FAN_MIN_PCT_DEFAULT 5
 #define FAN_MAX_PCT_DEFAULT 100
 
@@ -118,7 +112,7 @@ typedef struct {
 
     /* last applied output (0..100, -1 = unknown) */
     int out_pct;
-    bool safety;       /* safety override latched (or no sensor: fail-safe) */
+    bool safety;       /* no-sensor fail-safe latched */
     bool sensor_fault; /* no readable CPU/GPU thermal zone */
     double ema_c;     /* smoothed temperature */
     bool have_ema;
@@ -156,16 +150,15 @@ int fan_duty_to_pct(int duty_ns);
 void fan_state_init(fan_state *state);
 
 /* One control tick (every FAN_SAMPLE_MS): applies the mode, the smart curve,
- * the screen-off hold, the output limits (min_pct/max_pct) and the always-on
- * safety override.  `screen_on` false holds the fan at 0 % when
- * settings.off_when_screen_off is set; the safety override still runs.
- * Returns the output percentage that was applied.  The safety override and
- * the no-sensor fail-safe bypass the limits. */
+ * the screen-off hold and the output limits (min_pct/max_pct).  `screen_on`
+ * false holds the fan at 0 % when settings.off_when_screen_off is set.
+ * Returns the output percentage that was applied.  A missing temperature
+ * sensor latches the no-sensor fail-safe, which bypasses the limits. */
 int fan_control_tick(fan_state *state, int temp_tenths, int64_t now_ms,
                      bool screen_on);
 
 /* Apply a percentage now (state/duty + spin-up kick).  Returns the output
- * percentage as actually commanded (100 during a kick). */
+ * percentage as actually commanded (the kick level during a kick). */
 int fan_apply_pct(fan_state *state, int pct, int64_t now_ms);
 
 /* True when a kick is still running and the daemon must wake up for it. */

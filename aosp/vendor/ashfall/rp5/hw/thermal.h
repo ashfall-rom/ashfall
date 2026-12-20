@@ -20,7 +20,7 @@
  * kona tsens driver print at KERN_FATAL ("temp_show ..."), which floods
  * dmesg/logd (2 688 lines shortly after boot with all 16 zones at 2 s).  The
  * fan follows the hottest few zones, re-picked by a full sweep every few
- * minutes, which is 4-5x fewer reads for the same safety behaviour.
+ * minutes, which is 4-5x fewer reads for the same hottest-zone behaviour.
  */
 #define THERMAL_MAX_WATCH 3
 

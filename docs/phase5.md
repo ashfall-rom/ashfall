@@ -202,7 +202,7 @@ Supersedes the matching parts of §2/§3. Issue numbers in the per-area issues.
 | `persist.ashfall.fan.kick` | `ashfall_prop` | app -> hwd | `1` (default) = spin-up kick enabled |
 | `persist.ashfall.fan.kick_pct` | `ashfall_prop` | app -> hwd | 10..60, default `30` (kick level; never 100 %) |
 | `persist.ashfall.fan.screen_off` | `ashfall_prop` | app -> hwd | `off` (default: fan off while the screen is off) or `run`; on screen-on the fan resumes with a kick if enabled |
-| `persist.ashfall.fan.safety_c` | - | - | **removed** (no UI). hwd keeps a fixed, undocumented last-resort rule: 100 % at >= 90 C (also with the screen off), released at 80 C |
+| `persist.ashfall.fan.safety_c` | - | - | **removed** (no UI). Its intermediate fixed 90 °C/80 °C rule was removed in §8; no temperature override remains |
 | `ashfall.ui.fan_live` | new `ashfall_ui_prop` (non-persist) | app -> hwd | `0`/empty = no fan UI; otherwise an opaque token that changes on every refresh (at least every 500 ms) while a fan UI (page/editor/QS dialog) is visible. Any non-zero value selects the 500 ms status cadence (else 2 s); value changes are the heartbeat that keeps the live preview valid |
 | `ashfall.ui.fan_preview_curve` | `ashfall_ui_prop` | app -> hwd | curve string; while non-empty and the active mode is `smart`, hwd uses it instead of `persist.ashfall.fan.curve` (live curve editing). Honoured only while `ashfall.ui.fan_live` has changed within the last **1.5 s**; the app clears it when the editor closes, and hwd drops it on its own after 1.5 s without a heartbeat (force-stop/crash) |
 | `persist.ashfall.led.screen_off` | - | - | **removed**; LEDs are always off while the screen is off and are re-applied on screen-on |
@@ -361,9 +361,10 @@ immediately before the output is applied:
 - `pct > max_pct` -> `max_pct`: the fan never runs above the high limit.
 - `min_pct = 0` disables the low cut-off, `max_pct = 100` the cap.
 
-**Exempt from both limits:** the fixed 90 °C last-resort rule (§6.1) and the
-no-sensor fail-safe (`FAN_PRESET_BALANCED_PCT`). Thermal protection must never
-be cap-able; this is the only documented exception and it is not a setting.
+**Exempt from both limits:** the no-sensor fail-safe
+(`FAN_PRESET_BALANCED_PCT`) only; the 90 °C rule was removed in §8. A missing
+sensor must never leave the fan stopped; this is the only documented exception
+and it is not a setting.
 
 Missing or invalid values (unparsable, outside 0..100) fall back to the
 defaults, like every other `persist.ashfall.*` value. If `min_pct > max_pct`
@@ -405,8 +406,8 @@ category holds one **non-selectable graph row** instead:
   the row width.
 - While the daemon does not respond (no `ashfall.status.fan.*` values) the row
   shows the existing "The fan daemon is not responding." message instead of the
-  plot. The last-resort warning line (`fan_status_safety`) stays below the
-  graph.
+  plot. The no-sensor fail-safe line (`fan_status_safety`) stays below the
+  graph; there is no temperature override warning.
 
 ### 7.3 Fan page: limit sliders
 
@@ -421,3 +422,22 @@ Both are ordinary `ui/SliderPreference` rows (D-pad left/right, touch), write
 their property on every change, and keep `min_pct <= max_pct` by moving the
 other slider along with them. The page never clamps the output itself: the
 daemon is the single enforcement point, and the graph/legend show the result.
+
+## 8. Follow-up v4 (2026-12-20) - no temperature fan override
+
+Supersedes the fixed 90 °C rule in §6.1 and §7.1:
+
+- **There is no temperature-based safety override.** The fan follows the active
+  mode, preset or user Smart curve at every temperature, including at or above
+  90 °C and while the screen is off. `ashfall-hwd` never forces 100 % from the
+  temperature alone; the user's curve (and the `min_pct`/`max_pct` limits)
+  decide the output.
+- The sensor input is unchanged: the hottest CPU/GPU tsens zone selected by
+  `type` (§2.1), with the watched-zone sampling in `docs/rp5/hw.md` §3.
+- The **no-sensor fail-safe is unchanged**: with no readable CPU/GPU sensor
+  the fan runs the balanced preset (25 %) and latches
+  `ashfall.status.fan.safety=1` until a sensor is readable again; it is still
+  exempt from `min_pct`/`max_pct`. That status value no longer reports a
+  temperature override.
+- `persist.ashfall.fan.safety_c` remains removed; no replacement setting is
+  added.

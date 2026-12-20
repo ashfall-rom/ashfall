@@ -1,5 +1,5 @@
 /*
- * Host-side tests for the ashfall-hwd logic: fan curve, safety override,
+ * Host-side tests for the ashfall-hwd logic: fan curve, sensor fail-safe,
  * spin-up kick, LED effects and thermal zone selection.  No device, no root:
  * sysfs is faked under $ASHFALL_SYSFS_ROOT.
  *
@@ -388,14 +388,13 @@ static void test_screen_off(void)
     CHECK_EQ(fan_control_tick(&fan, 400, 9000, false),
              FAN_PRESET_QUIET_PCT);
 
-    /* The fixed safety override wins over the screen-off hold. */
+    /* A high temperature does not override the screen-off hold: only the
+     * active mode/curve and the no-sensor fail-safe decide the output. */
     fan.settings.off_when_screen_off = true;
-    CHECK_EQ(fan_control_tick(&fan, 900, 12000, false), 100);
-    CHECK(fan.safety);
-    CHECK_EQ(read_int("/sys/class/gpio5_pwm2/duty"), fan_pct_to_duty(100));
-    CHECK_EQ(fan_control_tick(&fan, 810, 13000, false), 100);
-    CHECK_EQ(fan_control_tick(&fan, 800, 14000, false), 0);
+    CHECK_EQ(fan_control_tick(&fan, 950, 12000, false), 0);
     CHECK(!fan.safety);
+    CHECK_EQ(read_int("/sys/class/gpio5_pwm2/state"), 0);
+    CHECK_EQ(read_int("/sys/class/gpio5_pwm2/duty"), 0);
 }
 
 static void test_presets(void)
@@ -426,33 +425,45 @@ static void test_presets(void)
              fan_pct_to_duty(FAN_PRESET_MAX_PCT));
 }
 
-static void test_safety(void)
+static void test_no_temp_override(void)
 {
     fan_state fan;
 
     fan_state_init(&fan);
     fan.settings.mode = FAN_MODE_OFF;
 
-    /* 90.0 C in off mode -> full speed, safety latched (fixed, no setting). */
-    CHECK_EQ(fan_control_tick(&fan, 900, 1000, true), 100);
-    CHECK(fan.safety);
-    CHECK_EQ(read_int("/sys/class/gpio5_pwm2/state"), 1);
-    CHECK_EQ(read_int("/sys/class/gpio5_pwm2/duty"), fan_pct_to_duty(100));
-
-    /* Just below the threshold: still latched (release is at 80 C). */
-    CHECK_EQ(fan_control_tick(&fan, 810, 5000, true), 100);
-    CHECK(fan.safety);
-
-    /* 80.0 C -> release, back to off. */
-    CHECK_EQ(fan_control_tick(&fan, 800, 9000, true), 0);
+    /* 90 C and above in off mode: the fan stays off (no temperature
+     * override, no safety latch). */
+    CHECK_EQ(fan_control_tick(&fan, 900, 1000, true), 0);
     CHECK(!fan.safety);
     CHECK_EQ(read_int("/sys/class/gpio5_pwm2/state"), 0);
+    CHECK_EQ(fan_control_tick(&fan, 1000, 3000, true), 0);
+    CHECK(!fan.safety);
+
+    /* Manual mode runs its own percentage, not a forced 100 %. */
+    fan.settings.mode = FAN_MODE_MANUAL;
+    fan.settings.manual_pct = 10;
+    fan.settings.kick = false;
+    fan.settings.min_pct = 0;
+    CHECK_EQ(fan_control_tick(&fan, 900, 5000, true), 10);
+    CHECK(!fan.safety);
+    CHECK_EQ(read_int("/sys/class/gpio5_pwm2/duty"), fan_pct_to_duty(10));
+
+    /* Smart mode follows the user's curve at any temperature: a curve that
+     * tops out at 40 % stays at 40 % above 90 C. */
+    fan_state_init(&fan);
+    fan.settings.mode = FAN_MODE_SMART;
+    fan.settings.min_pct = 0;
+    CHECK(fan_parse_curve("45:0,85:40", &fan.settings.curve));
+    CHECK_EQ(fan_control_tick(&fan, 950, 7000, true), 40);
+    CHECK_EQ(fan.target_pct, 40);
+    CHECK(!fan.safety);
+    CHECK_EQ(read_int("/sys/class/gpio5_pwm2/duty"), fan_pct_to_duty(40));
 }
 
 /* Output limits (docs/phase5.md §7.1): persist.ashfall.fan.{min_pct,max_pct}
  * are applied to the percentage the mode/curve/screen-off hold resolved, right
- * before the duty is written.  The 90 C rule and the no-sensor fail-safe are
- * exempt. */
+ * before the duty is written.  The no-sensor fail-safe is exempt. */
 static void test_limits(void)
 {
     fan_state fan;
@@ -545,15 +556,20 @@ static void test_limits(void)
     CHECK_EQ(read_int("/sys/class/gpio5_pwm2/duty"),
              fan_pct_to_duty(FAN_PRESET_MAX_PCT));
 
-    /* The 90 C last-resort rule is never capped: max 40 still gives 100 %. */
+    /* No temperature override: at 95 C the limits still apply to the mode. */
     fan.settings.mode = FAN_MODE_MANUAL;
     fan.settings.manual_pct = 2;
+    fan.settings.min_pct = FAN_MIN_PCT_DEFAULT;
     fan.settings.max_pct = 40;
-    CHECK_EQ(fan_control_tick(&fan, 900, 18000, true), 100);
-    CHECK(fan.safety);
-    CHECK_EQ(fan.out_pct, 100);
+    CHECK_EQ(fan_control_tick(&fan, 950, 18000, true), 0);
+    CHECK(!fan.safety);
+    CHECK_EQ(read_int("/sys/class/gpio5_pwm2/state"), 0);
+    fan.settings.manual_pct = 100;
+    CHECK_EQ(fan_control_tick(&fan, 950, 18500, true), 40);
+    CHECK(!fan.safety);
+    CHECK_EQ(fan.out_pct, 40);
     CHECK_EQ(read_int("/sys/class/gpio5_pwm2/duty"),
-             fan_pct_to_duty(100));
+             fan_pct_to_duty(40));
 
     /* The no-sensor fail-safe (balanced 25 %) is exempt as well. */
     fan_state_init(&fan);
@@ -602,19 +618,22 @@ static void test_limits(void)
              fan_pct_to_duty(FAN_KICK_DEFAULT_PCT));
     CHECK_EQ(fan_control_tick(&fan, 400, 28000 + FAN_KICK_MS + 1, true), 5);
 
-    /* The safety path is exempt from the kick clamp as well: 90 C with
-     * max 10 still goes to 100 % at once. */
+    /* The no-sensor fail-safe is exempt from the kick clamp and max_pct as
+     * well: max 10 still runs the balanced preset (25 %) directly. */
     fan_state_init(&fan);
     fan.settings.mode = FAN_MODE_MANUAL;
     fan.settings.manual_pct = 2;
     fan.settings.max_pct = 10;
     fan.settings.kick = true;
     fan.settings.kick_pct = FAN_KICK_DEFAULT_PCT;
-    CHECK_EQ(fan_control_tick(&fan, 900, 32000, true), 100);
+    CHECK_EQ(fan_control_tick(&fan, -1, 32000, true),
+             FAN_PRESET_BALANCED_PCT);
+    CHECK(fan.sensor_fault);
     CHECK(fan.safety);
-    CHECK_EQ(fan.out_pct, 100);
+    CHECK_EQ(fan.out_pct, FAN_PRESET_BALANCED_PCT);
     CHECK_EQ(read_int("/sys/class/gpio5_pwm2/state"), 1);
-    CHECK_EQ(read_int("/sys/class/gpio5_pwm2/duty"), fan_pct_to_duty(100));
+    CHECK_EQ(read_int("/sys/class/gpio5_pwm2/duty"),
+             fan_pct_to_duty(FAN_PRESET_BALANCED_PCT));
 }
 
 static void test_smart(void)
@@ -1050,7 +1069,7 @@ static void test_sensor_fault(void)
     CHECK(fan.safety);
     CHECK_EQ(read_int("/sys/class/gpio5_pwm2/state"), 1);
 
-    /* Sensors are back and cool: the fault clears and the safety releases. */
+    /* Sensors are back and cool: the fault clears and the fail-safe releases. */
     mkdir_p("/sys/class/thermal/thermal_zone1");
     mkdir_p("/sys/class/thermal/thermal_zone2");
     write_file("/sys/class/thermal/thermal_zone1/type", "cpu0-usr\n");
@@ -2120,7 +2139,7 @@ int main(void)
     test_apply_and_kick();
     test_screen_off();
     test_presets();
-    test_safety();
+    test_no_temp_override();
     test_limits();
     test_smart();
     test_smart_preview();
