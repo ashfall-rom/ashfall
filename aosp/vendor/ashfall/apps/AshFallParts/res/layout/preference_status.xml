@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Live fan graph (docs/phase5.md §7.2): a legend with the exact current
      temperature, output and fan speed above a scrolling 60 s plot of the three
-     series, plus the last-resort warning.  A read-out, not a setting: the whole
-     row is unselectable and unfocusable, so the D-pad skips it. -->
+     series, plus the no-sensor fail-safe warning.  A read-out, not a setting:
+     the whole row is unselectable and unfocusable, so the D-pad skips it. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"

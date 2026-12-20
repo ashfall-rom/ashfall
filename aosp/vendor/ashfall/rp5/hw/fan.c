@@ -1,6 +1,6 @@
 /*
  * AshFall RP5 fan control: modes, smart curve, smoothing, hysteresis and the
- * always-on safety override.
+ * no-sensor fail-safe.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -264,15 +264,15 @@ int fan_apply_pct(fan_state *state, int pct, int64_t now_ms)
                 configured = FAN_KICK_MIN_PCT;
             if (configured > FAN_KICK_MAX_PCT)
                 configured = FAN_KICK_MAX_PCT;
-            /* The safety override must reach 100 % at once; a reduced kick
-             * would delay cooling by up to FAN_KICK_MS. */
+            /* The no-sensor fail-safe runs at its own level directly; a
+             * raised kick would delay or override it for up to FAN_KICK_MS. */
             if (!state->safety && configured > kick_pct)
                 kick_pct = configured;
         }
         /* The high output limit also holds during the kick: the target is
          * already limited, so clamping the *raised* level to max_pct keeps
-         * "never above max" true for the whole FAN_KICK_MS.  The safety path
-         * above is exempt, and the minimum side is untouched: a cut-off
+         * "never above max" true for the whole FAN_KICK_MS.  The fail-safe
+         * path above is exempt, and the minimum side is untouched: a cut-off
          * target arrives here as 0 and stays off.  Only a level the kick
          * raised above the target is clamped, so an explicit pct from a
          * caller is never lowered below what it asked for. */
@@ -280,8 +280,8 @@ int fan_apply_pct(fan_state *state, int pct, int64_t now_ms)
             kick_pct > state->settings.max_pct)
             kick_pct = state->settings.max_pct;
         /* The target itself is never clamped: 61..100 % must run at their
-         * real duty (safety/max).  Only the *kick* level is capped, at 60 %
-         * and at persist.ashfall.fan.max_pct. */
+         * real duty (including the fail-safe level).  Only the *kick* level
+         * is capped, at 60 % and at persist.ashfall.fan.max_pct. */
         if (sysfs_write_int(FAN_STATE_NODE, 1) != 0 ||
             sysfs_write_int(FAN_DUTY_NODE, fan_pct_to_duty(kick_pct)) != 0) {
             state->out_pct = -1;
@@ -356,27 +356,13 @@ int fan_control_tick(fan_state *state, int temp_tenths, int64_t now_ms,
         return fan_apply_pct(state, FAN_PRESET_BALANCED_PCT, now_ms);
     }
     if (state->sensor_fault) {
-        ah_logf(AH_LOG_INFO, "fan: thermal sensor data available again");
+        ah_logf(AH_LOG_INFO,
+                "fan: thermal sensor data available again; fail-safe released");
         state->sensor_fault = false;
-    }
-
-    /* Fixed last-resort rule (persist.ashfall.fan.safety_c was removed in
-     * phase 5 v2): 100 % at >= 90 C, released at <= 80 C, in every mode and
-     * also while the screen is off.  Not settable by the UI. */
-    if (temp_tenths >= FAN_SAFETY_ON_C * 10) {
-        if (!state->safety)
-            ah_logf(AH_LOG_WARN, "fan: safety override at %.1f C",
-                    temp_tenths / 10.0);
-        state->safety = true;
-    } else if (state->safety && temp_tenths <= FAN_SAFETY_OFF_C * 10) {
-        ah_logf(AH_LOG_INFO, "fan: safety override released at %.1f C",
-                temp_tenths / 10.0);
         state->safety = false;
     }
 
-    if (state->safety) {
-        pct = 100;
-    } else if (!screen_on && set->off_when_screen_off) {
+    if (!screen_on && set->off_when_screen_off) {
         /* persist.ashfall.fan.screen_off=off: the fan stops with the screen.
          * The next nonzero apply after screen-on runs the spin-up kick. */
         pct = 0;
@@ -432,9 +418,9 @@ int fan_control_tick(fan_state *state, int temp_tenths, int64_t now_ms,
      * duty is written, so every output path is covered: a target below the low
      * limit stops the fan completely (state=0, duty=0) instead of running it at
      * a speed the user called useless, and a target above the high limit is
-     * capped.  min_pct=0/max_pct=100 disable the respective side.  The fixed
-     * 90 C rule and the no-sensor fail-safe latch state->safety and bypass
-     * both limits: thermal protection must never be cap-able. */
+     * capped.  min_pct=0/max_pct=100 disable the respective side.  The
+     * no-sensor fail-safe already returned above and bypasses both limits:
+     * a missing sensor must never leave the fan stopped. */
     if (!state->safety) {
         if (pct > 0 && pct < set->min_pct)
             pct = 0;

@@ -115,7 +115,7 @@ range stays available through `manual`/`smart`; only the three presets moved.
 
 | mode | output |
 |---|---|
-| `off` | `state=0` (safety override can still spin the fan) |
+| `off` | `state=0` (the no-sensor fail-safe can still spin the fan) |
 | `quiet` / `balanced` / `max` | fixed preset percentage (see above) |
 | `manual` | `persist.ashfall.fan.manual_pct` (0..100) |
 | `smart` | linear interpolation on `persist.ashfall.fan.curve` |
@@ -153,8 +153,8 @@ Phase 5 v3 additions (docs/phase5.md §7.1, issue #121):
   those between sweeps (3 reads / 2 s instead of 16, ~5x less log spam).  The
   trade-off: a sudden hotspot in a *previously cool* zone is seen at the next
   sweep (up to 5 min later).  Because the watched set is the hottest three,
-  the hottest of them is still the fan's input; the safety threshold has
-  10 °C of headroom to the hardware throttle point.
+  the hottest of them is still the fan's input (single-core zones are watched,
+  not an averaged cluster temperature).
 * **The tach (`speed`) is never read while `state=0`.**  `speed_show()` in the
   stock `gpio5_pwm.ko` calls `enable_irq()`; with the fan disabled the kernel
   prints `Unbalanced enable for IRQ ...` (seen on the device).  A stopped fan
@@ -163,8 +163,9 @@ Phase 5 v3 additions (docs/phase5.md §7.1, issue #121):
   two attributes are independent, so a failed duty write can no longer leave
   the fan spinning (`out_pct = -1` makes the next tick retry).
 * **No readable sensor fails safe, never off:** if no zone is readable the fan
-  runs the balanced preset (25 %, ~5 800 RPM), `safety` latches, one warning is
-  logged, and the zones are re-scanned every 2 s until data returns.
+  runs the balanced preset (25 %, ~5 800 RPM), `ashfall.status.fan.safety`
+  latches to `1`, one warning is logged, and the zones are re-scanned every 2 s
+  until data returns.
 * Smart mode samples every 2 s, smooths with an EMA (`alpha = 0.35`) and applies
   a 3 °C hysteresis on the way down (the target is only lowered once the
   smoothed temperature is a full 3 °C below the last decision point).
@@ -177,11 +178,14 @@ Phase 5 v3 additions (docs/phase5.md §7.1, issue #121):
   the fan resumes on screen-on.
 * **Screen-off hold:** with `persist.ashfall.fan.screen_off=off` (default) the
   fan stops while the screen is off (`state=0`, `duty=0`); on screen-on it
-  resumes with the configured kick.  The safety override still wins.
-* **Safety override (fixed, not a setting):** at or above **90 °C** the fan runs
-  at 100 % until the temperature is **80 °C**, in every mode and also with the
-  screen off.  `persist.ashfall.fan.safety_c` was removed in phase 5 v2; the
-  rule is deliberately not exposed in the UI.
+  resumes with the configured kick.  A high temperature does not override the
+  hold; only the no-sensor fail-safe does.
+* **No temperature override:** the fan output at every temperature is exactly
+  what the active mode, preset or user Smart curve resolves (then
+  `min_pct`/`max_pct`).  Reaching 90 °C or more does not force 100 % and
+  latches no status bit; the user's curve handles high temperatures.
+  `persist.ashfall.fan.safety_c` and the old fixed 90 °C/80 °C rule were
+  removed.
 * **Output limits (phase 5 v3, `min_pct`/`max_pct`):** applied at the very end
   of `fan_control_tick()`, to the percentage that the active mode, the Smart
   curve or the screen-off hold resolved, immediately before the duty is
@@ -191,10 +195,12 @@ Phase 5 v3 additions (docs/phase5.md §7.1, issue #121):
   Every mode (Quiet/Balanced/"Performance" (`max`), Manual, Smart, `off`) and the screen-off hold
   are covered, and `ashfall.status.fan.pct` reports the limited value that was
   applied.
-* **The limits never touch thermal protection:** the 90 °C rule and the
-  no-sensor fail-safe both latch `safety`, are resolved before the limiter and
-  bypass it (`max_pct=40` still gives 100 % at 90 °C).  This exception is not a
-  setting and cannot be configured away.
+* **Only the no-sensor fail-safe bypasses the limits:** it runs the balanced
+  preset (25 %) even when `min_pct`/`max_pct` would stop or cap it (for
+  example `max_pct=10` still gives 25 %), so a missing sensor can never leave
+  the fan off.  Normal mode/curve output, including at high temperature, is
+  always limited.  This exception is not a setting and cannot be configured
+  away.
 * **Presets and the limits:** every built-in preset (Quiet 15 %, Balanced 25 %,
   "Performance" 50 %) now sits inside the shipped `min_pct=5`/`max_pct=100`
   defaults, so none of them is cut off.  A raised `min_pct` above 15 % still
@@ -202,7 +208,7 @@ Phase 5 v3 additions (docs/phase5.md §7.1, issue #121):
 * **Spin-up kick:** it only runs for a non-zero limited target; a target cut to
   0 writes `state=0` + `duty=0` and cancels a pending kick.  When it does run,
   the level it raises the fan to is itself capped at `max_pct` (never above the
-  high limit, not even for the 500 ms kick); the safety override is exempt.
+  high limit, not even for the 500 ms kick); the no-sensor fail-safe is exempt.
 
 `ashfall.status.*` (written at most every 2 s, or every 500 ms while
 `ashfall.ui.fan_live` is non-zero or `ashfall.ui.power_live=1`; only on
@@ -213,7 +219,7 @@ change):
 | `ashfall.status.fan.temp` | hottest CPU/GPU temperature, tenths of °C (`563` = 56.3 °C) |
 | `ashfall.status.fan.pct` | current fan output 0..100 *after* the min/max limits (the kick level during a kick, `-1` if the sysfs write failed) |
 | `ashfall.status.fan.rpm` | `speed` node value, `0` while the fan is off (never read then), `-1` when unavailable |
-| `ashfall.status.fan.safety` | `1` while the safety override is active |
+| `ashfall.status.fan.safety` | `1` while the no-sensor fail-safe is active |
 
 `persist.ashfall.fan.preset` is UI-only (the active preset id, <= 32 chars); the
 daemon ignores it and only ever reads `mode`, `manual_pct`, `curve`, `kick`,
@@ -568,8 +574,10 @@ Run on a build that contains `ashfall-hwd` (a manually pushed binary runs as
    screen and come back on screen-on (also after toggling modes while off).
    Run the 20-cycle wake test from §4 (both rings after every unlock, one log
    line per transition).
-6. Safety: heat above 90 °C -> 100 % and `ashfall.status.fan.safety=1`; it
-   releases at 80 °C, also with the screen off.
+6. No temperature override: heat above 90 °C and the fan keeps following the
+   active mode/curve (`ashfall.status.fan.safety` stays 0), also with the
+   screen off.  With no readable CPU/GPU sensor the fan runs the balanced
+   preset (25 %) and `ashfall.status.fan.safety=1` until a sensor returns.
 7. Lighting: `static` with `color_left=FF0000` lights the left ring red,
    `color_right=0000FF` (with `sync=0`) the right one blue; `breathing`,
    `rainbow` and `duo` animate smoothly and slowly at speed 5
@@ -635,7 +643,8 @@ Still needs the integration build (and a human):
 
 * property-driven modes (`setprop` is denied to `shell`: the property area has
   no `ashfall_prop` type in that image, so even a permissive shell cannot set
-  `persist.ashfall.*`), and therefore the safety override (needs > 70 C).
+  `persist.ashfall.*`), and therefore high-temperature fan behaviour (needs
+  > 70 C).
 * `ashfall.status.*` publishing (needs `system` uid).
 * enforcing-mode `avc` check with the real policy.
 * which stick ring lights up (write-only nodes, see §4).
@@ -672,8 +681,8 @@ Contract: `docs/phase5.md` §6.1.
 
 The property is intentionally **not** a saved setting: the app has to ask for
 the override explicitly after a reboot (the permanent switch is the developer
-opt-in).  While the override is active the fan rules, the 90 °C safety rule and
-the fixed thermal fan curve are unchanged.
+opt-in).  While the override is active the fan rules and the thermal fan curve
+are unchanged.
 
 ### 9.1 What software throttling exists on the RP5 (live sysfs survey)
 
@@ -763,7 +772,7 @@ restores.
   mitigation too (it is unavoidable: the same trip is the CPU clock trip).
 * the PMIC/battery/modem/camera cooling maps that are not clock devices.
 * LMh hardware DVFS limits and all hardware protection.
-* the fan safety rule (90 °C -> 100 %).
+* the fan output (mode/curve and the no-sensor fail-safe).
 
 Because the trips still exist above the override value, the device remains
 thermally protected; the override only moves the *first* (performance-capping)
@@ -1067,8 +1076,8 @@ adb shell dmesg | grep avc      # must be clean
 `persist.ashfall.fan.max_pct` is enforced for the whole kick window, not only
 when the kick is created.  When the cap is lowered while a kick is still open,
 `fan_apply_pct()` drops `kick_until_ms` and writes the already limited target
-on that tick instead of returning the stored (now too high) level.  The safety
-override (90 °C) and the no-sensor fail-safe stay exempt.  Regression test:
+on that tick instead of returning the stored (now too high) level.  The
+no-sensor fail-safe stays exempt; there is no temperature override.  Regression test:
 `test_kick_max_lowered` in `rp5/hw/tests/test_hw.c` (kick to 30 % with max 100,
 lower max to 10, next tick -> 5 % and `ashfall.status.fan.pct` 5, duty
 `fan_pct_to_duty(5)`).

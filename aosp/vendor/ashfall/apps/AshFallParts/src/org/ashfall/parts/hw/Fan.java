@@ -128,9 +128,9 @@ public final class Fan {
     }
 
     /**
-     * The user-visible safety threshold was removed in the phase-5 follow-ups:
-     * the daemon keeps a fixed last-resort rule (100 % at 90 °C, released at
-     * 80 °C) that has no UI.  {@link #safetyActive()} still reports it.
+     * There is no temperature-based safety override: the active mode/curve
+     * (and the speed limits) handle high temperatures like any other.
+     * {@link #safetyActive()} reports only the no-sensor fail-safe.
      */
     public static boolean kick() {
         return Props.getBoolean(KICK, true);
@@ -288,6 +288,7 @@ public final class Fan {
         return Props.getInt(STATUS_RPM, -1);
     }
 
+    /** True only while the daemon has no readable CPU/GPU thermal sensor. */
     public static boolean safetyActive() {
         return Props.getBoolean(STATUS_SAFETY, false);
     }

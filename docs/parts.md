@@ -118,8 +118,8 @@ immediately to the properties from §2 of the contract; there is no Apply button
 
 * **Main switch** (`MainSwitchPreference`) turns the fan on to the last active
   preset (or Smart) and off by writing `persist.ashfall.fan.mode=off` and
-  `persist.ashfall.fan.preset=builtin.off`.  The last-resort rule (100 % at
-  90 °C) is a daemon feature and stays active even in Off.  The row uses the
+  `persist.ashfall.fan.preset=builtin.off`.  There is no temperature override:
+  in Off the fan stays off (only the no-sensor fail-safe can spin it).  The row uses the
   framework `android.widget.Switch`, not `androidx…SwitchCompat`: the page is
   inflated with `Theme.SubSettingsBase.Expressive`, which is not an AppCompat
   theme (see §9).
@@ -145,7 +145,7 @@ immediately to the properties from §2 of the contract; there is no Apply button
   case).  A `-1`/missing sample is a **gap** in the line, never a drawn zero,
   and the buffer wraps after 60 s.  While no status value is published the row
   shows "Fan status unavailable." in place of the legend and plot;
-  the safety fallback line stays below it.  The row is neither focusable
+  the no-sensor fail-safe line stays below it.  The row is neither focusable
   nor selectable and blocks focus in its children, so the D-pad skips it in
   both directions.  The plot follows the Settings theme: series colours are
   resources with a day and a night variant (§6.9), axis labels use the theme's
@@ -207,10 +207,11 @@ immediately to the properties from §2 of the contract; there is no Apply button
   while throttling is overridden` when an above-stock request is
   published as stock while the override is active.  The status row also
   distinguishes a missing OC step (override off) from the override clamp.
-* **Safety threshold**: removed.  The daemon keeps a fixed, undocumented
-  last-resort rule (100 % at 90 °C, released at 80 °C) and the graph row still
-  shows its safety fallback line when it is active; there is no slider and no
-  property.
+* **Temperature safety override**: removed.  `ashfall-hwd` has no
+  temperature-based 100 % rule: the active preset's mode/curve (and the speed
+  limits) handle every temperature, including 90 °C and above.  Only the
+  no-sensor fail-safe remains, and the graph row shows its fallback line when
+  it is active; there is no slider and no property.
 
 ### 2.2 Presets and the curve editor
 
@@ -695,7 +696,7 @@ Read/written exactly as specified in `docs/phase5.md`:
 
 * `persist.ashfall.fan.{mode,manual_pct,min_pct,max_pct,curve,preset,kick,kick_pct,screen_off}`
 * `ashfall.ui.{fan_live,fan_preview_curve}`
-* `ashfall.status.fan.{temp,pct,rpm,safety}`
+* `ashfall.status.fan.{temp,pct,rpm,safety}` (`safety` is the no-sensor fail-safe)
 * `persist.ashfall.led.{mode,color_left,color_right,sync,brightness,speed}`
 * `persist.ashfall.led.{screen_sync,screen_rate,screen_delay,screen_boost,screen_dim}`
   (UI-only; Match screen, #167)
@@ -871,7 +872,7 @@ except where noted.
 |---|---|
 | Settings homepage | **Handheld — Fan, lighting, controller, power, memory** row appears at the bottom of the homepage (after Accessibility) with the tinted icon; tapping opens `HandheldActivity` in the Settings task. |
 | All pages | Handheld, Fan, Lighting and Controller open on A17 without `InflateException` (the `SwitchCompat` crash is gone; the framework `Switch` renders). |
-| Fan live status | Temperature/output/RPM/safety update every 2 s (`43 °C`, `0 %`, `0 rpm` in Off). |
+| Fan live status | Temperature/output/RPM/safety update every 2 s (`43 °C`, `0 %`, `0 rpm` in Off); `safety` is only the no-sensor fail-safe. |
 | Fan presets | Built-ins render Off/Quiet/Balanced/Performance/Smart. Activating Quiet wrote `mode=quiet, preset=builtin.quiet` and the daemon wrote `state=1, duty=4920` (spin-up kick). User preset `user.33d52efd` was created, renamed, duplicated, activated, and deleted; deleting the active preset remapped `persist.ashfall.fan.preset` to `builtin.smart`. |
 | Curve editor | Opened for the active user preset and for `builtin.smart`; real D-pad HAT events changed points, and the changes reached `persist.ashfall.fan.curve` (`46:1…` then `47:2…`). With an empty/derived active id this covers #76 on hardware. Reset restored the default curve. |
 | Lighting | Main switch off/on wrote `led.mode=off/static`; target Left wrote `sync=0` and `color_left=2979FF`; Both wrote `sync=1` with both colours; brightness 60/79 and breathing speed 8 applied. Restored to `static`, `FF2020` both, `sync=1`, `brightness=60`, `speed=5`, `screen_off=off`. |
@@ -1075,7 +1076,7 @@ non-selectable row: the legend (`status_legend_{temp,pct,rpm}` with a tinted
 `drawable/fan_legend_swatch`), the Canvas-drawn `ui/FanGraphView` (160 dp, full
 row width, padding from `listPreferredItemPaddingStart/End`, 1.5 dp strokes,
 12 sp axis labels, 12 % grid, no fill or gradient) and the unchanged
-safety fallback line.  `ui/StatusPreference` owns the 120-sample ring buffer:
+sensor fail-safe line.  `ui/StatusPreference` owns the 120-sample ring buffer:
 the 500 ms tick is the only append point (an open, preset tap or switch change
 only refreshes the view, #132) and the sample is pushed into the bound view
 through a `WeakReference` + `invalidate()`, so the row is never rebound while
@@ -1116,8 +1117,9 @@ still reads and draws the status, only the writes are blocked):
   is a gap, not a zero.
 * **Daemon not responding.** All three status values `-1`: the row showed
   "Fan status unavailable." with no legend and no plot (0 series
-  pixels).  With `ashfall.status.fan.safety=1` the unchanged line "Safety
-  fallback: fan at 100 %" appeared below the plot.
+  pixels).  With `ashfall.status.fan.safety=1` (the no-sensor fail-safe) the
+  unchanged line "Thermal sensor unavailable: fan at 25 %" appeared below the
+  plot.
 * **Theme.** The same page was captured in day and night mode.  The emulator's
   night theme paints the page `#000000`, which doubles as the pure-black
   check: all three series stay distinguishable and the axis labels use the
@@ -1372,8 +1374,9 @@ Controller, Power, PowerPreset, Memory), the tester/wizard activities
   Neither file is owned by this change, so until they land the app's writes are
   best-effort and the daemon does not yet observe kick/screen-off, the 500 ms
   cadence, the live preview or the throttling override.  `ashfall-hwd` also
-  still reads the removed `persist.ashfall.fan.safety_c` and must switch to its
-  fixed 90 °C/80 °C last-resort rule; the app no longer writes that property.
+  still reads the removed `persist.ashfall.fan.safety_c` and must switch to the
+  follow-up v4 behaviour (no temperature override; only the no-sensor
+  fail-safe remains); the app no longer writes that property.
   These are merge/sequencing items, not app defects.
 * **Phase-6 GPU dependency (outside this app).**  `persist.ashfall.perf.gpu_max_mhz`
   already falls under the `persist.ashfall.perf.` → `ashfall_perf_prop` prefix,

@@ -23,7 +23,7 @@ import android.os.Looper;
 
 import androidx.fragment.app.Fragment;
 
-/** Fan page: live status, preset list, curve, manual output and safety. */
+/** Fan page: live status, preset list, curve, manual output and sensor fail-safe. */
 public class FanActivity extends PartsActivity {
 
     @Override
