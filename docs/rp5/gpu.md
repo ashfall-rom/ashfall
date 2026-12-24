@@ -262,6 +262,9 @@ Behaviour:
   the perf HAL manages the min/max pair.
 * The KGSL idle timer follows the CPU governor (§4.3): 10 s while the
   Performance preset is active, the stock 80 ms otherwise.
+* On app process start the stored active power preset is reconciled with the
+  live `persist.ashfall.perf.*` properties; a GPU cap or bus boost left over
+  from an older build is replaced by the active preset's value (#308).
 
 ### 4.1 SELinux
 
