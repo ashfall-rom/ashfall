@@ -430,7 +430,7 @@ public final class PowerPresetStore {
         }
         sortPresets();
         persist();
-        repairActive();
+        reconcileActive();
     }
 
     /** Built-ins are shown in a fixed order; user presets follow, by name. */
@@ -467,26 +467,50 @@ public final class PowerPresetStore {
         mPresets.add(performance());
     }
 
-    private void repairActive() {
+    private void reconcileActive() {
         final String recorded = Power.presetId();
-        if (byId(recorded) != null) {
+        PowerPreset active = byId(recorded);
+        if (active == null) {
+            active = byId(ID_BALANCED);
+            if (active == null && !mPresets.isEmpty()) {
+                active = mPresets.get(0);
+            }
+            if (active == null) {
+                mPresets.clear();
+                insertStockDefaults();
+                sortPresets();
+                active = byId(ID_BALANCED);
+            }
+        }
+        if (active == null) {
             return;
         }
-        PowerPreset fallback = byId(ID_BALANCED);
-        if (fallback == null && !mPresets.isEmpty()) {
-            fallback = mPresets.get(0);
+        if (active.id.equals(recorded) && matchesApplied(active)) {
+            return;
         }
-        if (fallback == null) {
-            mPresets.clear();
-            insertStockDefaults();
-            sortPresets();
-            fallback = byId(ID_BALANCED);
-        }
-        if (fallback != null) {
-            // Never leave the recorded id dangling: selecting the fallback also
-            // makes the live caps match the preset the UI is about to show.
-            Power.apply(fallback);
-        }
+        // The persist.ashfall.perf.* properties outlive app upgrades, but some
+        // of the controls that wrote them later moved into presets (#156 GPU
+        // cap, #277 core pinning and bus boost).  A manual value from an older
+        // build would otherwise keep running under whatever preset is selected
+        // (#308).  Make the live tuning match the stored active preset, and
+        // heal a dangling id at the same time.
+        Log.i(TAG, "power: applying active preset " + active.id
+                + " to reconcile live tuning with stored preset");
+        Power.apply(active);
+    }
+
+    /** True when the persisted perf properties already match this preset. */
+    private static boolean matchesApplied(PowerPreset preset) {
+        final int idleMs = preset.keepGpuClocks
+                ? Perf.GPU_IDLE_PERFORMANCE_MS : 0;
+        return preset.silverMhz == Power.cpuCapSilverMhz()
+                && preset.goldMhz == Power.cpuCapGoldMhz()
+                && preset.primeMhz == Power.cpuCapPrimeMhz()
+                && preset.governor.equals(Power.governor())
+                && preset.gpuMhz == Power.gpuRequestedMhz()
+                && idleMs == Perf.gpuIdleMs()
+                && preset.pinBigCores == Power.pinBigCores()
+                && preset.busBoost == Power.busBoost();
     }
 
     private void persist() {

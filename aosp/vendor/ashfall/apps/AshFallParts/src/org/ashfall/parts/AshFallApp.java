@@ -18,16 +18,22 @@ package org.ashfall.parts;
 
 import android.app.Application;
 
+import org.ashfall.parts.hw.PowerPresetStore;
+
 /**
  * Persistent system-ext application entrypoint. Initializes {@link DockController}
  * so dock/undock automation and daemon dock properties run even before any
- * Settings page is opened.
+ * Settings page is opened, and loads the power preset store so the live tuning
+ * is reconciled with the active preset at process start.
  */
 public final class AshFallApp extends Application {
 
     @Override
     public void onCreate() {
         super.onCreate();
+        // Loading the store re-applies the stored active preset when the
+        // persist.ashfall.perf.* properties drifted across upgrades (#308).
+        PowerPresetStore.get(this);
         DockController.init(this);
     }
 }

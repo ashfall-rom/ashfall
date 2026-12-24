@@ -190,6 +190,13 @@ The Performance preset also ships with **Keep GPU clocks between bursts**
   active state untouched.  The store can never be empty: deleting the last
   preset re-creates the stock Balanced preset and applies it.  "Reset presets"
   remaps the property, so it can never dangle.
+* On every app process start (`AshFallApp.onCreate()` loads the store) the
+  stored active preset is reconciled with the live `persist.ashfall.perf.*`
+  properties.  If the recorded id still exists but the properties differ - for
+  example a GPU cap or bus-boost toggle left over from a build before those
+  controls moved into presets (#156, #277) - the active preset is re-applied so
+  the device cannot keep running an old manual overclock while the UI shows
+  Balanced (issue #308).
 * "Reset to stock" writes `0` to the three caps - the contract's own "stock
   maximum" (`docs/phase6.md` §9.3) - plus `schedutil`, 670 MHz and the override
   released, restores the built-in Balanced preset to its table values and
